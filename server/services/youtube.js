@@ -20,6 +20,10 @@ const CATEGORY_NAMES = {
   '42': 'Shorts', '43': 'Shows', '44': 'Trailers'
 };
 
+function currencyParam() {
+  return '&currency=' + encodeURIComponent((process.env.YOUTUBE_CURRENCY || 'USD').toUpperCase());
+}
+
 function isoDurationToSeconds(str) {
   const m = /^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$/.exec(str || '');
   if (!m) return 0;
@@ -177,7 +181,7 @@ async function syncYouTubeAnalytics(req, channel, token) {
   try {
     const r = await gfetch(
       `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}` +
-      '&metrics=estimatedRevenue&dimensions=day', token);
+      '&metrics=estimatedRevenue&dimensions=day' + currencyParam(), token);
     for (const row of (r.rows || [])) {
       await upsertDaily(req, channel.id, row[0], { revenue_cents: Math.round(Number(row[1] || 0) * 100) });
     }
@@ -189,7 +193,7 @@ async function syncYouTubeAnalytics(req, channel, token) {
   try {
     const r = await gfetch(
       `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}` +
-      '&metrics=estimatedRevenue&dimensions=video&sort=-estimatedRevenue&maxResults=50', token);
+      '&metrics=estimatedRevenue&dimensions=video&sort=-estimatedRevenue&maxResults=50' + currencyParam(), token);
     for (const row of (r.rows || [])) {
       await updateVideoStats(req, channel, row[0], { revenue_cents: Math.round(Number(row[1] || 0) * 100) });
     }
