@@ -140,6 +140,7 @@ router.get('/uploads', auth, async (req, res) => {
     const { uploads, chById } = await loadAll(req, req.userId);
     let rows = uploads.map((u) => withChannel(u, chById));
     if (req.query.platform) rows = rows.filter((u) => u.platform === req.query.platform);
+    if (req.query.channel) rows = rows.filter((u) => String(u.channel_id) === String(req.query.channel));
     if (req.query.status) rows = rows.filter((u) => u.status === req.query.status);
     if (req.query.q) {
       const q = String(req.query.q).toLowerCase();
