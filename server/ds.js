@@ -32,7 +32,9 @@ function table(req, name) {
 function parseDT(v) {
   if (!v) return null;
   if (v instanceof Date) return v;
-  const s = String(v).trim().replace(/:(\d{3})$/, '.$1').replace(' ', 'T');
+  let raw = String(v).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) raw += 'T00:00:00'; // date-only column (metrics_daily.day)
+  const s = raw.replace(/:(\d{3})$/, '.$1').replace(' ', 'T');
   const d = new Date(s + '+05:30');
   return isNaN(d.getTime()) ? null : d;
 }

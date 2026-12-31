@@ -19,12 +19,20 @@ function isoDurationToSeconds(str) {
 async function upsertVideo(req, channel, vid) {
   const s = vid.snippet || {};
   const st = vid.statistics || {};
+  // YouTube status: a video scheduled for later is private with a publishAt;
+  // a plain private video is a draft; everything else is published.
+  const stt = vid.status || {};
+  const when = stt.publishAt || s.publishedAt || null;
+  let status = 'published';
+  if (stt.publishAt && new Date(stt.publishAt).getTime() > Date.now()) status = 'scheduled';
+  else if (stt.privacyStatus === 'private') status = 'draft';
+
   await upsertUpload(req, channel, {
     title: s.title || 'Untitled',
     description: s.description || null,
     format: 'video',
-    status: 'published',
-    publish_at: ds.fmtDT(s.publishedAt ? new Date(s.publishedAt) : null),
+    status,
+    publish_at: ds.fmtDT(when ? new Date(when) : null),
     video_url: 'https://youtu.be/' + vid.id,
     thumbnail_url: (s.thumbnails && (s.thumbnails.medium || s.thumbnails.default) &&
       (s.thumbnails.medium || s.thumbnails.default).url) || null,
