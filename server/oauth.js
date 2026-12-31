@@ -26,15 +26,23 @@ function kickSync(req, platform, platformId) {
 
 // Insert or update a channel row for this user (Data Store has no unique keys).
 async function upsertChannel(req, uid, f) {
-  const rows = await ds.select(req,
-    "SELECT ROWID FROM channels WHERE user_id = " + uid +
-    " AND platform = '" + ds.esc(f.platform) + "' AND platform_id = '" + ds.esc(f.platform_id) + "' LIMIT 1");
+  const where = "user_id = " + uid + " AND platform = '" + ds.esc(f.platform) + "' AND platform_id = '" + ds.esc(f.platform_id) + "'";
+  const rows = await ds.select(req, 'SELECT ROWID FROM channels WHERE ' + where + ' LIMIT 5');
   const row = Object.assign({ user_id: String(uid) }, f, { connected_at: ds.fmtDT(new Date()) });
+  let saved;
   if (rows.length) {
     row.ROWID = String(rows[0].ROWID);
-    return ds.table(req, 'channels').updateRow(row);
+    saved = await ds.table(req, 'channels').updateRow(row);
+  } else {
+    saved = await ds.table(req, 'channels').insertRow(row);
   }
-  return ds.table(req, 'channels').insertRow(row);
+  // a double-click on Connect could leave a second row for the same account —
+  // remove any extras so the same video is never stored twice
+  const all = await ds.select(req, 'SELECT ROWID FROM channels WHERE ' + where + ' LIMIT 10');
+  for (const r of all) {
+    if (String(r.ROWID) !== String(saved.ROWID)) await ds.table(req, 'channels').deleteRow(String(r.ROWID));
+  }
+  return saved;
 }
 
 function base() {

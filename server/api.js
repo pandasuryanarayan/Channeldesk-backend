@@ -319,12 +319,23 @@ router.get('/channels/:id', auth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Everything that hangs off a channel, so a disconnect + reconnect never
+// leaves the old copies behind (they showed up as duplicate uploads).
+async function purgeChannelRows(req, id) {
+  const tables = ['uploads', 'metrics_daily', 'metrics_breakdown', 'playlists', 'video_breakdown', 'comments', 'retention'];
+  for (const t of tables) {
+    const rows = await ds.select(req, 'SELECT ROWID FROM ' + t + ' WHERE channel_id = ' + id + ' LIMIT 300');
+    for (const r of rows) await ds.table(req, t).deleteRow(String(r.ROWID));
+  }
+}
+
 router.delete('/channels/:id', auth, async (req, res) => {
   try {
     const id = String(req.params.id);
     const own = await ds.select(req, 'SELECT ROWID FROM channels WHERE ROWID = ' + id + ' AND user_id = ' + req.userId);
     if (!own.length) return res.status(404).json({ error: 'Channel not found' });
     await ds.table(req, 'channels').deleteRow(id);
+    await purgeChannelRows(req, id);
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
