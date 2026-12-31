@@ -110,7 +110,7 @@ async function replaceBreakdown(req, channel, kind, rows) {
 
 async function syncYouTubeAnalytics(req, channel, token) {
   const start = isoDaysAgo(30);
-  const end = isoDaysAgo(2); // Analytics data lags a couple of days
+  const end = isoDaysAgo(0); // Analytics data lags a couple of days
 
   // --- per video: views, watch time, avg view duration / percentage, likes, comments, shares
   try {
@@ -285,7 +285,7 @@ async function syncPlaylists(req, channel, token) {
 // Per-video daily series (views / watch time / likes / comments / shares).
 async function syncVideoDaily(req, channel, token, videoIds) {
   const start = isoDaysAgo(30);
-  const end = isoDaysAgo(2);
+  const end = isoDaysAgo(0);
   for (const vid of videoIds) {
     try {
       const upId = await uploadIdOf(req, channel, vid);
@@ -312,7 +312,7 @@ async function syncVideoDaily(req, channel, token, videoIds) {
 // subscriber status, device OS.
 async function syncTrafficDetails(req, channel, token) {
   const start = isoDaysAgo(30);
-  const end = isoDaysAgo(2);
+  const end = isoDaysAgo(0);
   const base = `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}&metrics=views,estimatedMinutesWatched`;
 
   const SIMPLE = [
@@ -380,7 +380,7 @@ async function syncComments(req, channel, token, videoIds) {
 // Audience-retention curve: 100 buckets of elapsedVideoTimeRatio (needs enough views).
 async function syncRetention(req, channel, token, videoIds) {
   const start = isoDaysAgo(30);
-  const end = isoDaysAgo(2);
+  const end = isoDaysAgo(0);
   for (const vid of videoIds) {
     try {
       const upId = await uploadIdOf(req, channel, vid);
@@ -409,7 +409,7 @@ async function syncVideoTraffic(req, channel, token) {
   const map = {};
   upRows.forEach(function (r) { if (r.external_id) map[r.external_id] = String(r.ROWID); });
   const start = isoDaysAgo(30);
-  const end = isoDaysAgo(2);
+  const end = isoDaysAgo(0);
   let startIndex = 1;
   while (startIndex <= 101) {
     const r = await gfetch(
