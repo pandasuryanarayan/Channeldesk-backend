@@ -1,0 +1,26 @@
+{
+  "name": "channeldesk-api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ChannelDesk API \u2014 Node.js + Express + PostgreSQL",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "sync": "node server/sync-cli.js",
+    "migrate": "node server/migrate.js",
+    "test": "node test/smoke.js",
+    "test:split": "node test/split.js",
+    "test:reload": "node test/reload.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "pg": "^8.12.0"
+  },
+  "devDependencies": {
+    "pg-mem": "^3.0.14"
+  }
+}
