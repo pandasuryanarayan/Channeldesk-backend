@@ -20,7 +20,7 @@ Tables live in Catalyst Data Store (users, channels, uploads, metrics_daily) —
 |---|---|
 | `APP_URL` | this API's public URL — used to build OAuth redirect URIs |
 | `FRONTEND_URL` | the frontend origin — where OAuth sends the browser back |
-| `ALLOWED_ORIGINS` | comma-separated frontend origins allowed by CORS |
+| `ALLOWED_ORIGINS` | unused — CORS is handled by the Catalyst gateway (Authorized Domains, CORS on, for the Slate origin) |
 | `COOKIE_SAMESITE` / `COOKIE_SECURE` | `None` / `true` for a cross-site cookie |
 | `SESSION_SECRET` | signs the session cookie (`openssl rand -hex 32`) |
 | `TOKEN_ENC_KEY` | 32-byte key, AES-256-GCM for stored OAuth tokens |

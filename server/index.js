@@ -12,20 +12,9 @@ app.disable('x-powered-by');
 app.use(express.json({ limit: '1mb' }));
 
 
-// ---- CORS: the frontend is on its own origin (Slate / GitHub Pages) ----
-const ALLOWED = (process.env.ALLOWED_ORIGINS || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean);
-app.use(function (req, res, next) {
-  const origin = req.headers.origin;
-  if (origin && ALLOWED.indexOf(origin) !== -1) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Credentials', 'true');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
-  }
-  if (req.method === 'OPTIONS') return res.sendStatus(204);
-  next();
-});
+// CORS is handled by the Catalyst gateway: the Slate origin is in the project's
+// Authorized Domains (CORS on), so the app must not add its own CORS headers
+// (duplicate Access-Control-Allow-Origin is rejected by browsers).
 
 app.use(oauth);
 app.use('/api', api);
