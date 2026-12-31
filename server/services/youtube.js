@@ -20,8 +20,30 @@ const CATEGORY_NAMES = {
   '42': 'Shorts', '43': 'Shows', '44': 'Trailers'
 };
 
-function currencyParam() {
-  return '&currency=' + encodeURIComponent((process.env.YOUTUBE_CURRENCY || 'USD').toUpperCase());
+function currencyParam(cur) {
+  return '&currency=' + encodeURIComponent((cur || 'USD').toUpperCase());
+}
+
+// The AdSense account's currency, read from its payment amount string
+// ("¥1,235 JPY", "$1,234.57", "£87.65"). Returns null when AdSense is not
+// linked or the scope is missing.
+async function detectAdsenseCurrency(token) {
+  try {
+    const acc = await gfetch('https://adsense.googleapis.com/v2/accounts', token);
+    const name = acc.accounts && acc.accounts[0] && acc.accounts[0].name;
+    if (!name) return null;
+    const pay = await gfetch('https://adsense.googleapis.com/v2/' + name + '/payments', token);
+    const amount = (pay.payments || []).map(function (p) { return p.amount; }).filter(Boolean)[0];
+    if (!amount) return null;
+    const m = /([A-Z]{3})\s*$/.exec(amount);
+    if (m) return m[1];
+    const SYM = { '$': 'USD', '₹': 'INR', '£': 'GBP', '€': 'EUR', '¥': 'JPY', '₩': 'KRW', 'A$': 'AUD', 'C$': 'CAD' };
+    for (const k of Object.keys(SYM)) if (String(amount).indexOf(k) === 0) return SYM[k];
+    return null;
+  } catch (e) {
+    console.warn('[youtube] AdSense currency lookup failed: ' + e.message);
+    return null;
+  }
 }
 
 function isoDurationToSeconds(str) {
@@ -181,7 +203,7 @@ async function syncYouTubeAnalytics(req, channel, token) {
   try {
     const r = await gfetch(
       `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}` +
-      '&metrics=estimatedRevenue&dimensions=day' + currencyParam(), token);
+      '&metrics=estimatedRevenue&dimensions=day' + currencyParam(channel.currency), token);
     for (const row of (r.rows || [])) {
       await upsertDaily(req, channel.id, row[0], { revenue_cents: Math.round(Number(row[1] || 0) * 100) });
     }
@@ -193,7 +215,7 @@ async function syncYouTubeAnalytics(req, channel, token) {
   try {
     const r = await gfetch(
       `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}` +
-      '&metrics=estimatedRevenue&dimensions=video&sort=-estimatedRevenue&maxResults=50' + currencyParam(), token);
+      '&metrics=estimatedRevenue&dimensions=video&sort=-estimatedRevenue&maxResults=50' + currencyParam(channel.currency), token);
     for (const row of (r.rows || [])) {
       await updateVideoStats(req, channel, row[0], { revenue_cents: Math.round(Number(row[1] || 0) * 100) });
     }
@@ -435,6 +457,12 @@ async function syncVideoTraffic(req, channel, token) {
 async function syncYouTube(req, channel) {
   const token = await googleAccessToken(req, channel);
 
+  // Revenue currency: the AdSense account's own currency when we can read it,
+  // otherwise whatever is stored (user choice), otherwise USD.
+  const detected = await detectAdsenseCurrency(token);
+  const currency = (detected || channel.currency || process.env.YOUTUBE_CURRENCY || 'USD').toUpperCase();
+  channel.currency = currency;
+
   const ch = await gfetch(`${API}/channels?part=snippet,statistics,contentDetails,brandingSettings,topicDetails&mine=true`, token);
   const item = ch.items && ch.items[0];
   if (!item) throw new Error('No YouTube channel on this Google account');
@@ -457,7 +485,7 @@ async function syncYouTube(req, channel) {
       ? String(item.brandingSettings.channel.keywords).slice(0, 250) : null,
     default_language: item.snippet.defaultLanguage || null,
     trailer_video_id: (brandingSettings.channel && brandingSettings.channel.unsubscribedTrailer) || null,
-    currency: (process.env.YOUTUBE_CURRENCY || 'USD').toUpperCase(),
+    currency,
     topics: (item.topicDetails && item.topicDetails.topicCategories)
       ? item.topicDetails.topicCategories.map(function (u) { return String(u).split('/').pop(); }).join(', ').slice(0, 250)
       : null

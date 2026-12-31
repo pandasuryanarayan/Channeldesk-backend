@@ -337,6 +337,19 @@ async function purgeChannelRows(req, id) {
   }
 }
 
+// Manual revenue-currency override (used when AdSense can't be read).
+router.patch('/channels/:id', auth, async (req, res) => {
+  try {
+    const id = String(req.params.id);
+    const own = await ds.select(req, 'SELECT ROWID FROM channels WHERE ROWID = ' + id + ' AND user_id = ' + req.userId);
+    if (!own.length) return res.status(404).json({ error: 'Channel not found' });
+    const cur = String((req.body && req.body.currency) || '').toUpperCase();
+    if (!/^[A-Z]{3}$/.test(cur)) return res.status(400).json({ error: 'currency must be a 3-letter code' });
+    await ds.table(req, 'channels').updateRow({ ROWID: id, currency: cur });
+    res.json({ ok: true, currency: cur });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 router.delete('/channels/:id', auth, async (req, res) => {
   try {
     const id = String(req.params.id);
