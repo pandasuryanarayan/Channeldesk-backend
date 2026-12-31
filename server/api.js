@@ -109,7 +109,12 @@ router.get('/me', async (req, res) => {
 // ------------------------------------------------------------------ overview
 router.get('/overview', auth, async (req, res) => {
   try {
-    const { channels, uploads, chById } = await loadAll(req, req.userId);
+    let { channels, uploads, chById } = await loadAll(req, req.userId);
+    const only = req.query.channel ? String(req.query.channel) : null;
+    if (only) {
+      channels = channels.filter((c) => String(c.id) === only);
+      uploads = uploads.filter((u) => String(u.channel_id) === only);
+    }
     const ms = monthStart();
     const now = new Date();
     const in14 = daysFromNow(14);
