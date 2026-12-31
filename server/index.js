@@ -61,7 +61,8 @@ app.use(function (err, req, res, next) {
   res.status(500).json({ error: err.message });
 });
 
-const PORT = Number(process.env.PORT) || 3000;
+// AppSail hands the port in X_ZOHO_CATALYST_LISTEN_PORT; local dev uses PORT.
+const PORT = Number(process.env.PORT || process.env.X_ZOHO_CATALYST_LISTEN_PORT) || 3000;
 app.listen(PORT, function () {
   console.log('ChannelDesk listening on http://localhost:' + PORT);
 });
