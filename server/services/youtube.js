@@ -139,26 +139,6 @@ async function syncYouTubeAnalytics(req, channel, token) {
     console.warn('[youtube] analytics per-video failed for channel ' + channel.id + ': ' + e.message);
   }
 
-  // --- per video impressions + CTR (own call: not every channel has them)
-  try {
-    let startIndex = 1;
-    while (startIndex <= 151) {
-      const r = await gfetch(
-        `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}` +
-        '&metrics=impressions,impressionsClickThroughRate&dimensions=video&maxResults=50&sort=-impressions&startIndex=' + startIndex, token);
-      const rows = r.rows || [];
-      for (const row of rows) {
-        await updateVideoStats(req, channel, row[0], {
-          impressions: Number(row[1] || 0), impressions_ctr: Number(row[2] || 0)
-        });
-      }
-      if (rows.length < 50) break;
-      startIndex += 50;
-    }
-  } catch (e) {
-    console.warn('[youtube] per-video impressions failed for channel ' + channel.id + ': ' + e.message);
-  }
-
   // --- daily channel totals (core metrics)
   try {
     const r = await gfetch(
@@ -185,13 +165,11 @@ async function syncYouTubeAnalytics(req, channel, token) {
   try {
     const r = await gfetch(
       `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}` +
-      '&metrics=subscribersGained,subscribersLost,impressions,impressionsClickThroughRate&dimensions=day', token);
+      '&metrics=subscribersGained,subscribersLost&dimensions=day', token);
     for (const row of (r.rows || [])) {
       await upsertDaily(req, channel.id, row[0], {
         subscribers_gained: Number(row[1] || 0),
-        subscribers_lost: Number(row[2] || 0),
-        impressions: Number(row[3] || 0),
-        impressions_ctr: Number(row[4] || 0)
+        subscribers_lost: Number(row[2] || 0)
       });
     }
   } catch (e) {
@@ -339,7 +317,6 @@ async function syncTrafficDetails(req, channel, token) {
 
   const SIMPLE = [
     ['playback_location', 'insightPlaybackLocationType', ''],
-    ['subscriber_status', 'subscribedStatus', ''],
     ['device_os', 'operatingSystem', '']
   ];
   for (const [kind, dim] of SIMPLE) {
@@ -352,7 +329,7 @@ async function syncTrafficDetails(req, channel, token) {
 
   const FILTERED = [
     ['search_term', 'insightTrafficSourceDetail', 'insightTrafficSourceType==YT_SEARCH'],
-    ['external_site', 'insightTrafficSourceDetail', 'insightTrafficSourceType==EXTERNAL']
+    ['external_site', 'insightTrafficSourceDetail', 'insightTrafficSourceType==EXT_URL']
   ];
   for (const [kind, dim, filter] of FILTERED) {
     try {
