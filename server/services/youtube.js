@@ -10,6 +10,16 @@ function isoDaysAgo(n) {
   return new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
 }
 
+const CATEGORY_NAMES = {
+  '1': 'Film & Animation', '2': 'Autos & Vehicles', '10': 'Music', '15': 'Pets & Animals',
+  '17': 'Sports', '18': 'Short Movies', '19': 'Travel & Events', '20': 'Gaming', '21': 'Videoblogging',
+  '22': 'People & Blogs', '23': 'Comedy', '24': 'Entertainment', '25': 'News & Politics', '26': 'Howto & Style',
+  '27': 'Education', '28': 'Science & Technology', '29': 'Nonprofits & Activism', '30': 'Movies',
+  '31': 'Anime/Animation', '32': 'Action/Adventure', '33': 'Classics', '34': 'Comedy', '35': 'Documentary',
+  '36': 'Drama', '37': 'Family', '38': 'Foreign', '39': 'Horror', '40': 'Sci-Fi', '41': 'Thriller',
+  '42': 'Shorts', '43': 'Shows', '44': 'Trailers'
+};
+
 function isoDurationToSeconds(str) {
   const m = /^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$/.exec(str || '');
   if (!m) return 0;
@@ -43,7 +53,7 @@ async function upsertVideo(req, channel, vid) {
     duration_seconds: isoDurationToSeconds(vid.contentDetails && vid.contentDetails.duration),
     tags: (s.tags && s.tags.length ? s.tags.join(', ').slice(0, 250) : null),
     privacy_status: (vid.status && vid.status.privacyStatus) || null,
-    category: s.categoryId || null,
+    category: CATEGORY_NAMES[String(s.categoryId || '')] || s.categoryId || null,
     source: 'api'
   });
 }
@@ -175,6 +185,33 @@ async function syncYouTubeAnalytics(req, channel, token) {
     if (e.status !== 403) console.warn('[youtube] revenue failed for channel ' + channel.id + ': ' + e.message);
   }
 
+  // --- per-video revenue (Partner Program only; 403 is normal otherwise)
+  try {
+    const r = await gfetch(
+      `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}` +
+      '&metrics=estimatedRevenue&dimensions=video&sort=-estimatedRevenue&maxResults=50', token);
+    for (const row of (r.rows || [])) {
+      await updateVideoStats(req, channel, row[0], { revenue_cents: Math.round(Number(row[1] || 0) * 100) });
+    }
+  } catch (e) {
+    if (e.status !== 403) console.warn('[youtube] per-video revenue failed for channel ' + channel.id + ': ' + e.message);
+  }
+
+  // --- cards and end screens (daily)
+  try {
+    const r = await gfetch(
+      `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}` +
+      '&metrics=cardImpressions,cardClicks,endScreenElementImpressions,endScreenElementClicks&dimensions=day', token);
+    for (const row of (r.rows || [])) {
+      await upsertDaily(req, channel.id, row[0], {
+        card_impressions: Math.round(Number(row[1] || 0)), card_clicks: Math.round(Number(row[2] || 0)),
+        end_screen_impressions: Math.round(Number(row[3] || 0)), end_screen_clicks: Math.round(Number(row[4] || 0))
+      });
+    }
+  } catch (e) {
+    console.warn('[youtube] card/end-screen metrics failed for channel ' + channel.id + ': ' + e.message);
+  }
+
   // --- breakdowns for the 30-day window: traffic sources, age/gender, country, device
   const BREAKDOWNS = [
     ['traffic_source', 'insightTrafficSourceType'],
@@ -222,7 +259,82 @@ async function syncPlaylists(req, channel, token) {
       published_at: ds.fmtDT(p.snippet && p.snippet.publishedAt ? new Date(p.snippet.publishedAt) : null)
     });
   }
+  // the videos in each playlist (first 10 playlists, up to 50 items each)
+  await clearWhere(req, 'playlist_items', 'channel_id = ' + channel.id);
+  const lists = (r.items || []).slice(0, 10);
+  for (const p of lists) {
+    try {
+      const items = await gfetch(`${API}/playlistItems?part=contentDetails&playlistId=${p.id}&maxResults=50`, token);
+      let pos = 0;
+      for (const it of (items.items || [])) {
+        pos += 1;
+        await ds.table(req, 'playlist_items').insertRow({
+          channel_id: String(channel.id), playlist_id: p.id,
+          video_id: (it.contentDetails && it.contentDetails.videoId) || '', position: pos
+        });
+      }
+    } catch (e) { console.warn('[youtube] playlist items failed for ' + p.id + ': ' + e.message); }
+  }
   return (r.items || []).length;
+}
+
+// Per-video daily series (views / watch time / likes / comments / shares).
+async function syncVideoDaily(req, channel, token, videoIds) {
+  const start = isoDaysAgo(30);
+  const end = isoDaysAgo(2);
+  for (const vid of videoIds) {
+    try {
+      const upId = await uploadIdOf(req, channel, vid);
+      if (!upId) continue;
+      await clearWhere(req, 'video_daily', 'upload_id = ' + upId);
+      const r = await gfetch(
+        `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}` +
+        '&metrics=views,estimatedMinutesWatched,likes,comments,shares&dimensions=day' +
+        '&filters=video==' + encodeURIComponent(vid), token);
+      for (const row of (r.rows || [])) {
+        await ds.table(req, 'video_daily').insertRow({
+          upload_id: upId, channel_id: String(channel.id), day: row[0],
+          views: Math.round(Number(row[1] || 0)),
+          watch_time_seconds: Math.round(Number(row[2] || 0) * 60),
+          likes: Math.round(Number(row[3] || 0)), comments: Math.round(Number(row[4] || 0)),
+          shares: Math.round(Number(row[5] || 0))
+        });
+      }
+    } catch (e) { console.warn('[youtube] video daily failed for ' + vid + ': ' + e.message); }
+  }
+}
+
+// Extra traffic breakdowns: search terms, external sites, playback location,
+// subscriber status, device OS.
+async function syncTrafficDetails(req, channel, token) {
+  const start = isoDaysAgo(30);
+  const end = isoDaysAgo(2);
+  const base = `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}&metrics=views,estimatedMinutesWatched`;
+
+  const SIMPLE = [
+    ['playback_location', 'insightPlaybackLocationType', ''],
+    ['subscriber_status', 'subscribedStatus', ''],
+    ['device_os', 'operatingSystem', '']
+  ];
+  for (const [kind, dim] of SIMPLE) {
+    try {
+      const r = await gfetch(`${base}&dimensions=${dim}&sort=-views&maxResults=25`, token);
+      const rows = (r.rows || []).map(function (x) { return { label: x[0], views: x[1], seconds: Number(x[2] || 0) * 60 }; });
+      await replaceBreakdown(req, channel, kind, rows);
+    } catch (e) { console.warn('[youtube] ' + kind + ' failed for channel ' + channel.id + ': ' + e.message); }
+  }
+
+  const FILTERED = [
+    ['search_term', 'insightTrafficSourceDetail', 'insightTrafficSourceType==YT_SEARCH'],
+    ['external_site', 'insightTrafficSourceDetail', 'insightTrafficSourceType==EXTERNAL']
+  ];
+  for (const [kind, dim, filter] of FILTERED) {
+    try {
+      const r = await gfetch(`${base}&dimensions=${dim}&filters=${encodeURIComponent(filter)}&sort=-views&maxResults=25`, token);
+      const rows = (r.rows || []).map(function (x) { return { label: x[0], views: x[1], seconds: Number(x[2] || 0) * 60 }; });
+      await replaceBreakdown(req, channel, kind, rows);
+    } catch (e) { console.warn('[youtube] ' + kind + ' failed for channel ' + channel.id + ': ' + e.message); }
+  }
 }
 
 // Top comments + a few replies for the given videos (needs youtube.force-ssl).
@@ -244,7 +356,7 @@ async function syncComments(req, channel, token, videoIds) {
           likes: Number(top.snippet.likeCount || 0), is_reply: 'false',
           published_at: ds.fmtDT(top.snippet.publishedAt ? new Date(top.snippet.publishedAt) : null)
         });
-        for (const c of (((t.replies || {}).comments) || []).slice(0, 5)) {
+        for (const c of (((t.replies || {}).comments) || []).slice(0, 10)) {
           const cs = c.snippet || {};
           rows.push({
             upload_id: upId, channel_id: String(channel.id), comment_id: c.id,
@@ -319,7 +431,7 @@ async function syncVideoTraffic(req, channel, token) {
 async function syncYouTube(req, channel) {
   const token = await googleAccessToken(req, channel);
 
-  const ch = await gfetch(`${API}/channels?part=snippet,statistics,contentDetails,brandingSettings&mine=true`, token);
+  const ch = await gfetch(`${API}/channels?part=snippet,statistics,contentDetails,brandingSettings,topicDetails&mine=true`, token);
   const item = ch.items && ch.items[0];
   if (!item) throw new Error('No YouTube channel on this Google account');
   const uploadsPlaylist = item.contentDetails.relatedPlaylists.uploads;
@@ -336,7 +448,14 @@ async function syncYouTube(req, channel) {
     country: item.snippet.country || null,
     channel_created_at: ds.fmtDT(item.snippet.publishedAt ? new Date(item.snippet.publishedAt) : null),
     total_views: Number(item.statistics.viewCount || 0),
-    video_count: Number(item.statistics.videoCount || 0)
+    video_count: Number(item.statistics.videoCount || 0),
+    keywords: (item.brandingSettings && item.brandingSettings.channel && item.brandingSettings.channel.keywords)
+      ? String(item.brandingSettings.channel.keywords).slice(0, 250) : null,
+    default_language: item.snippet.defaultLanguage || null,
+    trailer_video_id: (brandingSettings.channel && brandingSettings.channel.unsubscribedTrailer) || null,
+    topics: (item.topicDetails && item.topicDetails.topicCategories)
+      ? item.topicDetails.topicCategories.map(function (u) { return String(u).split('/').pop(); }).join(', ').slice(0, 250)
+      : null
   });
 
   // Walk the uploads playlist (newest first) — cap at 200 videos.
@@ -368,8 +487,10 @@ async function syncYouTube(req, channel) {
 
   try { await syncPlaylists(req, channel, token); } catch (e) { console.warn('[youtube] playlists failed: ' + e.message); }
   try { await syncVideoTraffic(req, channel, token); } catch (e) { console.warn('[youtube] video traffic failed: ' + e.message); }
-  try { await syncComments(req, channel, token, topIds.slice(0, 5)); } catch (e) { console.warn('[youtube] comments failed: ' + e.message); }
-  try { await syncRetention(req, channel, token, topIds.slice(0, 3)); } catch (e) { console.warn('[youtube] retention failed: ' + e.message); }
+  try { await syncComments(req, channel, token, topIds.slice(0, 10)); } catch (e) { console.warn('[youtube] comments failed: ' + e.message); }
+  try { await syncRetention(req, channel, token, topIds.slice(0, 5)); } catch (e) { console.warn('[youtube] retention failed: ' + e.message); }
+  try { await syncVideoDaily(req, channel, token, topIds.slice(0, 5)); } catch (e) { console.warn('[youtube] video daily failed: ' + e.message); }
+  try { await syncTrafficDetails(req, channel, token); } catch (e) { console.warn('[youtube] traffic details failed: ' + e.message); }
 
   return { videos: ids.length };
 }

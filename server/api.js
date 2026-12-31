@@ -62,7 +62,8 @@ function mapChannel(r) {
     last_synced_at: ds.parseDT(r.last_synced_at),
     description: r.description || null, banner: r.banner || null, country: r.country || null,
     channel_created_at: ds.parseDT(r.channel_created_at), total_views: num(r.total_views),
-    video_count: num(r.video_count)
+    video_count: num(r.video_count), keywords: r.keywords || null, default_language: r.default_language || null,
+    topics: r.topics || null, trailer_video_id: r.trailer_video_id || null
   };
 }
 function mapUpload(r) {
@@ -176,9 +177,15 @@ router.get('/uploads/:id', auth, async (req, res) => {
     const traffic = bRows.map((b) => ({ label: b.label, views: num(b.views), watch_time_seconds: num(b.watch_time_seconds) }))
       .sort((a, b) => b.views - a.views);
 
+    const dRows = await ds.select(req, 'SELECT * FROM video_daily WHERE upload_id = ' + id + ' LIMIT 100');
+    const daily = dRows.map((r) => ({
+      day: ds.parseDT(r.day), views: num(r.views), watch_time_seconds: num(r.watch_time_seconds),
+      likes: num(r.likes), comments: num(r.comments), shares: num(r.shares)
+    })).sort((a, b) => a.day - b.day);
+
     res.json({
       upload: Object.assign({}, upload, { channel: channel ? channel.name : null, platform: channel ? channel.platform : null }),
-      channel, comments, retention, traffic
+      channel, comments, retention, traffic, daily
     });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
