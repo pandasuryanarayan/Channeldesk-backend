@@ -481,10 +481,9 @@ async function syncYouTube(req, channel) {
     channel_created_at: ds.fmtDT(item.snippet.publishedAt ? new Date(item.snippet.publishedAt) : null),
     total_views: Number(item.statistics.viewCount || 0),
     video_count: Number(item.statistics.videoCount || 0),
-    keywords: (item.brandingSettings && item.brandingSettings.channel && item.brandingSettings.channel.keywords)
-      ? String(item.brandingSettings.channel.keywords).slice(0, 250) : null,
+    keywords: (branding.channel && branding.channel.keywords) ? String(branding.channel.keywords).slice(0, 250) : null,
     default_language: item.snippet.defaultLanguage || null,
-    trailer_video_id: (brandingSettings.channel && brandingSettings.channel.unsubscribedTrailer) || null,
+    trailer_video_id: (branding.channel && branding.channel.unsubscribedTrailer) || null,
     currency,
     topics: (item.topicDetails && item.topicDetails.topicCategories)
       ? item.topicDetails.topicCategories.map(function (u) { return String(u).split('/').pop(); }).join(', ').slice(0, 250)
