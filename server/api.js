@@ -453,6 +453,29 @@ router.get('/analytics', auth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// ------------------------------------------------------------------ manual refresh (throttled)
+const REFRESH_GAP_MS = 5 * 60 * 1000;
+
+router.post('/refresh', auth, async (req, res) => {
+  try {
+    const uid = String(req.userId);
+    const rows = await ds.select(req, 'SELECT * FROM users WHERE ROWID = ' + uid);
+    if (!rows.length) return res.status(404).json({ error: 'User not found' });
+
+    const last = ds.parseDT(rows[0].last_sync_at);
+    const now = Date.now();
+    if (last && now - last.getTime() < REFRESH_GAP_MS) {
+      const left = Math.ceil((REFRESH_GAP_MS - (now - last.getTime())) / 60000);
+      return res.status(429).json({ error: 'Please wait ' + left + ' min before refreshing again', retryAfterSeconds: Math.ceil((REFRESH_GAP_MS - (now - last.getTime())) / 1000) });
+    }
+
+    await ds.table(req, 'users').updateRow({ ROWID: uid, last_sync_at: ds.fmtDT(new Date()) });
+    const chRows = await ds.select(req, 'SELECT * FROM channels WHERE user_id = ' + uid + ' LIMIT 20');
+    const results = await Promise.all(chRows.map((r) => syncChannel(req, r)));
+    res.json({ ok: true, refreshedAt: new Date().toISOString(), results });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // ------------------------------------------------------------------ sync trigger (external cron)
 router.post('/sync', async (req, res) => {
   const key = req.headers['x-cron-secret'];
