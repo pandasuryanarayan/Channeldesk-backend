@@ -5,6 +5,7 @@ const fs = require('fs');
 const express = require('express');
 const api = require('./api');
 const oauth = require('./oauth');
+const ds = require('./ds');
 
 const app = express();
 app.disable('x-powered-by');
@@ -29,6 +30,16 @@ app.use(function (req, res, next) {
 app.use(oauth);
 app.use('/api', api);
 app.get('/healthz', (req, res) => res.json({ ok: true }));
+
+// Proves the Catalyst SDK + Data Store work inside AppSail.
+app.get('/healthz/db', async (req, res) => {
+  try {
+    const rows = await ds.select(req, 'SELECT ROWID FROM users LIMIT 1');
+    res.json({ ok: true, users: rows.length });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
 
 // Cache hints for the static frontend: HTML is revalidated on every visit and
 // version.json is never cached, so a deploy is picked up at once. Assets carry
