@@ -9,9 +9,10 @@ to the frontend on another origin (CORS).
 ```bash
 npm install
 cp .env.example .env      # fill in
-npm run migrate           # applies schema.sql
 npm start                 # http://localhost:3000
 ```
+
+Tables live in Catalyst Data Store (users, channels, uploads, metrics_daily) — created in the project, no connection string.
 
 ## Environment (set in the Catalyst AppSail console)
 
@@ -21,7 +22,6 @@ npm start                 # http://localhost:3000
 | `FRONTEND_URL` | the frontend origin — where OAuth sends the browser back |
 | `ALLOWED_ORIGINS` | comma-separated frontend origins allowed by CORS |
 | `COOKIE_SAMESITE` / `COOKIE_SECURE` | `None` / `true` for a cross-site cookie |
-| `DATABASE_URL` | Postgres connection string (Supabase) |
 | `SESSION_SECRET` | signs the session cookie (`openssl rand -hex 32`) |
 | `TOKEN_ENC_KEY` | 32-byte key, AES-256-GCM for stored OAuth tokens |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OAuth client (sign-in + YouTube) |

@@ -1,5 +1,6 @@
 'use strict';
-const db = require('../db');
+const ds = require('../ds');
+const { updateChannel, upsertUpload, upsertDaily } = require('../store');
 const { decrypt } = require('../lib/crypto');
 
 const G = 'https://graph.facebook.com/v21.0';
@@ -18,15 +19,16 @@ async function jget(url) {
   return json;
 }
 
-async function syncFacebook(channel) {
+async function syncFacebook(req, channel) {
   const token = decrypt(channel.access_token); // Page access token
   if (!token) throw new Error('Facebook channel ' + channel.id + ' has no access token');
   const pageId = channel.platform_id;
 
   const page = await jget(`${G}/${pageId}?fields=id,name,followers_count,fan_count,link&access_token=${token}`);
-  await db.query(
-    'update channels set name = $1, handle = $2, followers = $3 where id = $4',
-    [page.name, page.link ? page.link.replace(/^https?:\/\//, '') : '', Number(page.followers_count || page.fan_count || 0), channel.id]);
+  await updateChannel(req, channel.id, {
+    name: page.name, handle: page.link ? page.link.replace(/^https?:\/\//, '') : '',
+    followers: Number(page.followers_count || page.fan_count || 0)
+  });
 
   const posts = await jget(
     `${G}/${pageId}/posts?fields=id,message,created_time,permalink_url,shares,` +
@@ -37,15 +39,12 @@ async function syncFacebook(channel) {
     const comments = p.comments && p.comments.summary ? p.comments.summary.total_count : 0;
     const shares = p.shares ? p.shares.count : 0;
     const title = (p.message || '').split('\n')[0].slice(0, 120) || 'Facebook post';
-    await db.query(
-      `insert into uploads (user_id, channel_id, title, description, format, status, publish_at,
-                            video_url, external_id, likes, comments, shares, source, updated_at)
-       values ($1, $2, $3, $4, 'post', 'published', $5, $6, $7, $8, $9, $10, 'api', now())
-       on conflict (channel_id, external_id) where external_id is not null
-       do update set title = excluded.title, description = excluded.description, publish_at = excluded.publish_at,
-                     likes = excluded.likes, comments = excluded.comments, shares = excluded.shares, updated_at = now()`,
-      [channel.user_id, channel.id, title, p.message || null, p.created_time || null,
-       p.permalink_url || null, p.id, likes, comments, shares]);
+    await upsertUpload(req, channel, {
+      title, description: p.message || null, format: 'post', status: 'published',
+      publish_at: ds.fmtDT(p.created_time ? new Date(p.created_time) : null),
+      video_url: p.permalink_url || null, external_id: p.id,
+      likes, comments, shares, source: 'api'
+    });
   }
 
   // Page Insights — needs 100+ likes; a 400/403 here is expected on small Pages.
@@ -59,12 +58,11 @@ async function syncFacebook(channel) {
       const v = (m.values && m.values[0]) ? m.values[0].value : 0;
       vals[m.name] = Number(v || 0);
     }
-    await db.query(
-      `insert into metrics_daily (channel_id, day, engagements, profile_views, followers)
-       values ($1, $2, $3, $4, $5)
-       on conflict (channel_id, day) do update set engagements = excluded.engagements,
-         profile_views = excluded.profile_views, followers = excluded.followers`,
-      [channel.id, day, vals.page_post_engagements || 0, vals.page_views_total || 0, vals.page_follows || 0]);
+    await upsertDaily(req, channel.id, day, {
+      engagements: vals.page_post_engagements || 0,
+      profile_views: vals.page_views_total || 0,
+      followers: vals.page_follows || 0
+    });
   } catch (e) {
     console.warn('[facebook] insights failed for channel ' + channel.id + ': ' + e.message);
   }

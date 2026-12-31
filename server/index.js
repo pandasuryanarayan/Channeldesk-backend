@@ -5,7 +5,6 @@ const fs = require('fs');
 const express = require('express');
 const api = require('./api');
 const oauth = require('./oauth');
-const { syncAll } = require('./sync');
 
 const app = express();
 app.disable('x-powered-by');
@@ -66,11 +65,3 @@ const PORT = Number(process.env.PORT || process.env.X_ZOHO_CATALYST_LISTEN_PORT)
 app.listen(PORT, function () {
   console.log('ChannelDesk listening on http://localhost:' + PORT);
 });
-
-// Optional in-process scheduler: one sync every 6 hours.
-// Leave SYNC_ON_BOOT unset if an external cron calls POST /api/sync instead.
-if (process.env.SYNC_ON_BOOT === 'true') {
-  setInterval(function () {
-    syncAll().catch(function (e) { console.error('[sync] ' + e.message); });
-  }, 6 * 60 * 60 * 1000);
-}

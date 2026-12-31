@@ -1,11 +1,24 @@
 'use strict';
 const express = require('express');
 const crypto = require('crypto');
-const db = require('./db');
+const ds = require('./ds');
 const { encrypt } = require('./lib/crypto');
 const { setSession, clearSession, readSession, setState, readState } = require('./lib/session');
 
 const router = express.Router();
+
+// Insert or update a channel row for this user (Data Store has no unique keys).
+async function upsertChannel(req, uid, f) {
+  const rows = await ds.select(req,
+    "SELECT ROWID FROM channels WHERE user_id = " + Number(uid) +
+    " AND platform = '" + ds.esc(f.platform) + "' AND platform_id = '" + ds.esc(f.platform_id) + "' LIMIT 1");
+  const row = Object.assign({ user_id: Number(uid) }, f, { connected_at: ds.fmtDT(new Date()) });
+  if (rows.length) {
+    row.ROWID = Number(rows[0].ROWID);
+    return ds.table(req, 'channels').updateRow(row);
+  }
+  return ds.table(req, 'channels').insertRow(row);
+}
 
 function base() {
   return (process.env.APP_URL || 'http://localhost:3000').replace(/\/$/, '');
@@ -80,11 +93,20 @@ router.get('/auth/google/callback', async (req, res) => {
     const ui = await getJson('https://www.googleapis.com/oauth2/v3/userinfo?access_token=' + encodeURIComponent(t.json.access_token));
     if (!ui.ok) return res.redirect(front() + '/login.html?error=userinfo');
     const u = ui.json;
-    const r = await db.query(
-      `insert into users (google_sub, email, name, avatar) values ($1, $2, $3, $4)
-       on conflict (google_sub) do update set email = excluded.email, name = excluded.name, avatar = excluded.avatar
-       returning id, email, name`, [u.sub, u.email, u.name || '', u.picture || null]);
-    setSession(res, r.rows[0]);
+    const existing = await ds.select(req,
+      "SELECT ROWID FROM users WHERE google_sub = '" + ds.esc(u.sub) + "' LIMIT 1");
+    let user;
+    if (existing.length) {
+      user = { id: existing[0].ROWID, email: u.email, name: u.name || '' };
+      await ds.table(req, 'users').updateRow({ ROWID: Number(user.id), email: u.email, name: u.name || '', avatar: u.picture || null });
+    } else {
+      const row = await ds.table(req, 'users').insertRow({
+        google_sub: u.sub, email: u.email, name: u.name || '', avatar: u.picture || null,
+        created_at: ds.fmtDT(new Date())
+      });
+      user = { id: row.ROWID, email: u.email, name: u.name || '' };
+    }
+    setSession(res, user);
     res.redirect(front() + '/');
   } catch (e) {
     console.error('[oauth] google login failed: ' + e.message);
@@ -137,19 +159,16 @@ router.get('/auth/connect/google/callback', requireUser, async (req, res) => {
     if (!item) return fail(res, 'No YouTube channel on that Google account');
 
     const expires = new Date(Date.now() + (t.json.expires_in || 3600) * 1000);
-    await db.query(
-      `insert into channels (user_id, platform, platform_id, name, handle, avatar, followers,
-                             access_token, refresh_token, token_expires_at)
-       values ($1, 'youtube', $2, $3, $4, $5, $6, $7, $8, $9)
-       on conflict (user_id, platform, platform_id) do update set
-         name = excluded.name, handle = excluded.handle, avatar = excluded.avatar, followers = excluded.followers,
-         access_token = excluded.access_token,
-         refresh_token = coalesce(excluded.refresh_token, channels.refresh_token),
-         token_expires_at = excluded.token_expires_at, connected_at = now()`,
-      [req.userId, item.id, item.snippet.title, item.snippet.customUrl || '',
-       (item.snippet.thumbnails && item.snippet.thumbnails.default && item.snippet.thumbnails.default.url) || null,
-       Number(item.statistics.subscriberCount || 0),
-       encrypt(t.json.access_token), encrypt(t.json.refresh_token || null), expires]);
+    const ytRow = {
+      platform: 'youtube', platform_id: item.id, name: item.snippet.title,
+      handle: item.snippet.customUrl || '',
+      avatar: (item.snippet.thumbnails && item.snippet.thumbnails.default && item.snippet.thumbnails.default.url) || null,
+      followers: Number(item.statistics.subscriberCount || 0),
+      access_token: encrypt(t.json.access_token),
+      token_expires_at: ds.fmtDT(expires)
+    };
+    if (t.json.refresh_token) ytRow.refresh_token = encrypt(t.json.refresh_token);
+    await upsertChannel(req, req.userId, ytRow);
     res.redirect(front() + '/connect.html?connected=youtube');
   } catch (e) {
     fail(res, e.message);
@@ -188,14 +207,11 @@ router.get('/auth/connect/facebook/callback', requireUser, async (req, res) => {
 
     let count = 0;
     for (const p of (pages.json.data || [])) {
-      await db.query(
-        `insert into channels (user_id, platform, platform_id, name, handle, followers, access_token)
-         values ($1, 'facebook', $2, $3, $4, $5, $6)
-         on conflict (user_id, platform, platform_id) do update set
-           name = excluded.name, handle = excluded.handle, followers = excluded.followers,
-           access_token = excluded.access_token, connected_at = now()`,
-        [req.userId, p.id, p.name, p.link ? p.link.replace(/^https?:\/\//, '') : '',
-         Number(p.followers_count || 0), encrypt(p.access_token)]);
+      await upsertChannel(req, req.userId, {
+        platform: 'facebook', platform_id: p.id, name: p.name,
+        handle: p.link ? p.link.replace(/^https?:\/\//, '') : '',
+        followers: Number(p.followers_count || 0), access_token: encrypt(p.access_token)
+      });
       count++;
     }
     if (!count) return fail(res, 'No Facebook Page found for that account');
@@ -244,14 +260,11 @@ router.get('/auth/connect/instagram/callback', requireUser, async (req, res) => 
       encodeURIComponent(token));
     if (!me.ok) return fail(res, 'Instagram profile lookup failed: ' + (me.json.error && me.json.error.message));
 
-    await db.query(
-      `insert into channels (user_id, platform, platform_id, name, handle, avatar, followers, access_token)
-       values ($1, 'instagram', $2, $3, $4, $5, $6, $7)
-       on conflict (user_id, platform, platform_id) do update set
-         name = excluded.name, handle = excluded.handle, avatar = excluded.avatar,
-         followers = excluded.followers, access_token = excluded.access_token, connected_at = now()`,
-      [req.userId, me.json.id, me.json.name || me.json.username, '@' + me.json.username,
-       me.json.profile_picture_url || null, Number(me.json.followers_count || 0), encrypt(token)]);
+    await upsertChannel(req, req.userId, {
+      platform: 'instagram', platform_id: me.json.id, name: me.json.name || me.json.username,
+      handle: '@' + me.json.username, avatar: me.json.profile_picture_url || null,
+      followers: Number(me.json.followers_count || 0), access_token: encrypt(token)
+    });
     res.redirect(front() + '/connect.html?connected=instagram');
   } catch (e) {
     fail(res, e.message);

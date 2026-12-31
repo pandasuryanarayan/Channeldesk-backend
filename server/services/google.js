@@ -1,10 +1,10 @@
 'use strict';
-const db = require('../db');
+const { updateChannel } = require('../store');
 const { encrypt, decrypt } = require('../lib/crypto');
 
 // Returns a valid Google access token for a channel, refreshing it when it is
 // about to expire. The refresh token is stored encrypted in the channels row.
-async function googleAccessToken(channel) {
+async function googleAccessToken(req, channel) {
   const exp = channel.token_expires_at ? new Date(channel.token_expires_at).getTime() : 0;
   if (channel.access_token && exp > Date.now() + 60 * 1000) {
     return decrypt(channel.access_token);
@@ -28,8 +28,7 @@ async function googleAccessToken(channel) {
     throw new Error('Google token refresh failed (' + res.status + '): ' + (json.error_description || json.error || 'unknown'));
   }
   const expires = new Date(Date.now() + (json.expires_in || 3600) * 1000);
-  await db.query('update channels set access_token = $1, token_expires_at = $2 where id = $3',
-    [encrypt(json.access_token), expires, channel.id]);
+  await updateChannel(req, channel.id, { access_token: encrypt(json.access_token), token_expires_at: require('../ds').fmtDT(expires) });
   return json.access_token;
 }
 

@@ -1,15 +1,26 @@
 'use strict';
-const db = require('./db');
+const ds = require('./ds');
 const { syncYouTube } = require('./services/youtube');
 const { syncInstagram } = require('./services/instagram');
 const { syncFacebook } = require('./services/facebook');
 
-async function syncChannel(channel) {
+// Raw Data Store row -> plain channel object the services use.
+function toChannel(r) {
+  return {
+    id: r.ROWID, user_id: r.user_id, platform: r.platform, platform_id: r.platform_id,
+    name: r.name, handle: r.handle, followers: Number(r.followers || 0),
+    access_token: r.access_token, refresh_token: r.refresh_token,
+    token_expires_at: ds.parseDT(r.token_expires_at)
+  };
+}
+
+async function syncChannel(req, rawRow) {
+  const channel = toChannel(rawRow);
   try {
-    if (channel.platform === 'youtube') await syncYouTube(channel);
-    else if (channel.platform === 'instagram') await syncInstagram(channel);
-    else if (channel.platform === 'facebook') await syncFacebook(channel);
-    await db.query('update channels set last_synced_at = now() where id = $1', [channel.id]);
+    if (channel.platform === 'youtube') await syncYouTube(req, channel);
+    else if (channel.platform === 'instagram') await syncInstagram(req, channel);
+    else if (channel.platform === 'facebook') await syncFacebook(req, channel);
+    await ds.table(req, 'channels').updateRow({ ROWID: Number(channel.id), last_synced_at: ds.fmtDT(new Date()) });
     return { id: channel.id, platform: channel.platform, ok: true };
   } catch (e) {
     console.error('[sync] channel ' + channel.id + ' (' + channel.platform + ') failed: ' + e.message);
@@ -17,16 +28,11 @@ async function syncChannel(channel) {
   }
 }
 
-async function syncUser(userId) {
-  const { rows } = await db.query('select * from channels where user_id = $1', [userId]);
+async function syncUser(req, userId) {
+  const rows = await ds.select(req, 'SELECT * FROM channels WHERE user_id = ' + Number(userId) + ' LIMIT 100');
   const results = [];
-  for (const ch of rows) results.push(await syncChannel(ch));
+  for (const r of rows) results.push(await syncChannel(req, r));
   return results;
 }
 
-async function syncAll() {
-  const { rows } = await db.query('select distinct user_id from channels');
-  for (const r of rows) await syncUser(r.user_id);
-}
-
-module.exports = { syncChannel, syncUser, syncAll };
+module.exports = { syncChannel, syncUser, toChannel };
