@@ -10,11 +10,11 @@ const router = express.Router();
 // Insert or update a channel row for this user (Data Store has no unique keys).
 async function upsertChannel(req, uid, f) {
   const rows = await ds.select(req,
-    "SELECT ROWID FROM channels WHERE user_id = " + Number(uid) +
+    "SELECT ROWID FROM channels WHERE user_id = " + uid +
     " AND platform = '" + ds.esc(f.platform) + "' AND platform_id = '" + ds.esc(f.platform_id) + "' LIMIT 1");
-  const row = Object.assign({ user_id: Number(uid) }, f, { connected_at: ds.fmtDT(new Date()) });
+  const row = Object.assign({ user_id: String(uid) }, f, { connected_at: ds.fmtDT(new Date()) });
   if (rows.length) {
-    row.ROWID = Number(rows[0].ROWID);
+    row.ROWID = String(rows[0].ROWID);
     return ds.table(req, 'channels').updateRow(row);
   }
   return ds.table(req, 'channels').insertRow(row);
@@ -98,7 +98,7 @@ router.get('/auth/google/callback', async (req, res) => {
     let user;
     if (existing.length) {
       user = { id: existing[0].ROWID, email: u.email, name: u.name || '' };
-      await ds.table(req, 'users').updateRow({ ROWID: Number(user.id), email: u.email, name: u.name || '', avatar: u.picture || null });
+      await ds.table(req, 'users').updateRow({ ROWID: String(user.id), email: u.email, name: u.name || '', avatar: u.picture || null });
     } else {
       const row = await ds.table(req, 'users').insertRow({
         google_sub: u.sub, email: u.email, name: u.name || '', avatar: u.picture || null,

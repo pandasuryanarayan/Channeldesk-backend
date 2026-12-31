@@ -91,7 +91,7 @@ router.get('/me', async (req, res) => {
   const s = readSession(req);
   if (!s) return res.json({ user: null });
   try {
-    const rows = await ds.select(req, 'SELECT * FROM users WHERE ROWID = ' + Number(s.uid));
+    const rows = await ds.select(req, 'SELECT * FROM users WHERE ROWID = ' + s.uid);
     const u = rows[0];
     res.json({ user: u ? { id: u.ROWID, email: u.email, name: u.name, avatar: u.avatar } : null });
   } catch (e) { res.status(500).json({ error: e.message }); }
@@ -150,7 +150,7 @@ router.post('/uploads', auth, async (req, res) => {
     const title = String(b.title || '').trim();
     if (!title) return res.status(400).json({ error: 'Title is required' });
 
-    const channelId = b.channel_id ? Number(b.channel_id) : null;
+    const channelId = b.channel_id ? String(b.channel_id) : null;
     if (channelId) {
       const ch = await ds.select(req, 'SELECT ROWID FROM channels WHERE ROWID = ' + channelId + ' AND user_id = ' + req.userId);
       if (!ch.length) return res.status(400).json({ error: 'Unknown channel' });
@@ -162,7 +162,7 @@ router.post('/uploads', auth, async (req, res) => {
     if (status === 'scheduled' && !publishAt) return res.status(400).json({ error: 'A scheduled upload needs a publish date' });
 
     const row = await ds.table(req, 'uploads').insertRow({
-      user_id: Number(req.userId), channel_id: channelId, title,
+      user_id: String(req.userId), channel_id: channelId, title,
       description: b.description || null, format, status,
       publish_at: ds.fmtDT(publishAt), video_url: b.video_url || null,
       thumbnail_url: b.thumbnail_url || null, views: 0, likes: 0, comments: 0, saves: 0, shares: 0,
@@ -175,7 +175,7 @@ router.post('/uploads', auth, async (req, res) => {
 
 router.patch('/uploads/:id', auth, async (req, res) => {
   try {
-    const id = Number(req.params.id);
+    const id = String(req.params.id);
     const own = await ds.select(req, 'SELECT ROWID FROM uploads WHERE ROWID = ' + id + ' AND user_id = ' + req.userId);
     if (!own.length) return res.status(404).json({ error: 'Upload not found' });
 
@@ -188,7 +188,7 @@ router.patch('/uploads/:id', auth, async (req, res) => {
     if (b.status !== undefined && STATUSES.includes(b.status)) { row.status = b.status; n++; }
     if (b.publish_at !== undefined) { row.publish_at = b.publish_at ? ds.fmtDT(new Date(b.publish_at)) : null; n++; }
     if (b.video_url !== undefined) { row.video_url = b.video_url; n++; }
-    if (b.channel_id !== undefined) { row.channel_id = b.channel_id ? Number(b.channel_id) : null; n++; }
+    if (b.channel_id !== undefined) { row.channel_id = b.channel_id ? String(b.channel_id) : null; n++; }
     if (!n) return res.status(400).json({ error: 'Nothing to update' });
 
     const updated = await ds.table(req, 'uploads').updateRow(row);
@@ -198,7 +198,7 @@ router.patch('/uploads/:id', auth, async (req, res) => {
 
 router.delete('/uploads/:id', auth, async (req, res) => {
   try {
-    const id = Number(req.params.id);
+    const id = String(req.params.id);
     const own = await ds.select(req, 'SELECT ROWID FROM uploads WHERE ROWID = ' + id + ' AND user_id = ' + req.userId);
     if (!own.length) return res.status(404).json({ error: 'Upload not found' });
     await ds.table(req, 'uploads').deleteRow(id);
@@ -225,7 +225,7 @@ router.get('/channels', auth, async (req, res) => {
 
 router.get('/channels/:id', auth, async (req, res) => {
   try {
-    const id = Number(req.params.id);
+    const id = String(req.params.id);
     const chRows = await ds.select(req, 'SELECT * FROM channels WHERE ROWID = ' + id + ' AND user_id = ' + req.userId);
     if (!chRows.length) return res.status(404).json({ error: 'Channel not found' });
     const channel = mapChannel(chRows[0]);
@@ -256,7 +256,7 @@ router.get('/channels/:id', auth, async (req, res) => {
 
 router.delete('/channels/:id', auth, async (req, res) => {
   try {
-    const id = Number(req.params.id);
+    const id = String(req.params.id);
     const own = await ds.select(req, 'SELECT ROWID FROM channels WHERE ROWID = ' + id + ' AND user_id = ' + req.userId);
     if (!own.length) return res.status(404).json({ error: 'Channel not found' });
     await ds.table(req, 'channels').deleteRow(id);
@@ -266,7 +266,7 @@ router.delete('/channels/:id', auth, async (req, res) => {
 
 router.post('/channels/:id/sync', auth, async (req, res) => {
   try {
-    const id = Number(req.params.id);
+    const id = String(req.params.id);
     const rows = await ds.select(req, 'SELECT * FROM channels WHERE ROWID = ' + id + ' AND user_id = ' + req.userId);
     if (!rows.length) return res.status(404).json({ error: 'Channel not found' });
     res.json(await syncChannel(req, rows[0]));
@@ -333,10 +333,10 @@ router.post('/sync', async (req, res) => {
     return res.status(401).json({ error: 'Bad cron secret' });
   }
   try {
-    let uid = req.query.user_id ? Number(req.query.user_id) : null;
+    let uid = req.query.user_id ? String(req.query.user_id) : null;
     if (!uid) {
       const first = await ds.select(req, 'SELECT ROWID FROM users LIMIT 1');
-      uid = first[0] ? Number(first[0].ROWID) : null;
+      uid = first[0] ? String(first[0].ROWID) : null;
     }
     if (!uid) return res.json({ results: [] });
     res.json({ results: await syncUser(req, uid) });

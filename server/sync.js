@@ -20,7 +20,7 @@ async function syncChannel(req, rawRow) {
     if (channel.platform === 'youtube') await syncYouTube(req, channel);
     else if (channel.platform === 'instagram') await syncInstagram(req, channel);
     else if (channel.platform === 'facebook') await syncFacebook(req, channel);
-    await ds.table(req, 'channels').updateRow({ ROWID: Number(channel.id), last_synced_at: ds.fmtDT(new Date()) });
+    await ds.table(req, 'channels').updateRow({ ROWID: String(channel.id), last_synced_at: ds.fmtDT(new Date()) });
     return { id: channel.id, platform: channel.platform, ok: true };
   } catch (e) {
     console.error('[sync] channel ' + channel.id + ' (' + channel.platform + ') failed: ' + e.message);
@@ -29,7 +29,7 @@ async function syncChannel(req, rawRow) {
 }
 
 async function syncUser(req, userId) {
-  const rows = await ds.select(req, 'SELECT * FROM channels WHERE user_id = ' + Number(userId) + ' LIMIT 100');
+  const rows = await ds.select(req, 'SELECT * FROM channels WHERE user_id = ' + userId + ' LIMIT 100');
   const results = [];
   for (const r of rows) results.push(await syncChannel(req, r));
   return results;

@@ -32,10 +32,10 @@ async function upsertVideo(req, channel, vid) {
 
 async function setWatchTime(req, channel, videoId, seconds) {
   const rows = await ds.select(req,
-    "SELECT ROWID FROM uploads WHERE channel_id = " + Number(channel.id) +
+    "SELECT ROWID FROM uploads WHERE channel_id = " + channel.id +
     " AND external_id = '" + ds.esc(videoId) + "' LIMIT 1");
   if (!rows.length) return;
-  await ds.table(req, 'uploads').updateRow({ ROWID: Number(rows[0].ROWID), watch_time_seconds: seconds });
+  await ds.table(req, 'uploads').updateRow({ ROWID: String(rows[0].ROWID), watch_time_seconds: seconds });
 }
 
 async function syncYouTubeAnalytics(req, channel, token) {
