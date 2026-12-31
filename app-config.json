@@ -5,7 +5,6 @@
   "env_variables": {
     "APP_URL": "https://channeldesk-api-50049714852.development.catalystappsail.in",
     "FRONTEND_URL": "https://channeldesk-dev.onslate.in",
-    "ALLOWED_ORIGINS": "https://channeldesk-dev.onslate.in",
     "COOKIE_SAMESITE": "None",
     "COOKIE_SECURE": "true"
   },
