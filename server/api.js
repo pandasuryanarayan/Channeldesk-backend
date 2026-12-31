@@ -379,14 +379,16 @@ router.get('/calendar', auth, async (req, res) => {
     to.setUTCMonth(to.getUTCMonth() + 1);
 
     const { uploads, chById } = await loadAll(req, req.userId);
+    const only = req.query.channel ? String(req.query.channel) : null;
+    const mine = only ? uploads.filter((u) => String(u.channel_id) === only) : uploads;
     const now = new Date();
     const in7 = daysFromNow(7);
 
     res.json({
       month,
-      items: uploads.filter((u) => u.publish_at && u.publish_at >= from && u.publish_at < to)
+      items: mine.filter((u) => u.publish_at && u.publish_at >= from && u.publish_at < to)
         .sort((a, b) => a.publish_at - b.publish_at).map((u) => withChannel(u, chById)),
-      next7: uploads.filter((u) => u.publish_at && u.publish_at >= now && u.publish_at <= in7)
+      next7: mine.filter((u) => u.publish_at && u.publish_at >= now && u.publish_at <= in7)
         .sort((a, b) => a.publish_at - b.publish_at).map((u) => withChannel(u, chById))
     });
   } catch (e) { res.status(500).json({ error: e.message }); }
