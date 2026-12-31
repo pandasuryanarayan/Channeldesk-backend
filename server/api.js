@@ -245,6 +245,10 @@ router.get('/channels/:id', auth, async (req, res) => {
     const since30 = daysFromNow(-30);
     const recentM = mRows.filter((m) => ds.parseDT(m.day) && ds.parseDT(m.day) >= since30);
     const sum = (f) => recentM.reduce((a, m) => a + num(m[f]), 0);
+    const impSum = sum('impressions');
+    const ctrWeighted = recentM.reduce((a, m) => a + num(m.impressions) * num(m.impressions_ctr), 0);
+    const viewsSum = sum('views');
+    const pctWeighted = recentM.reduce((a, m) => a + num(m.average_view_percentage) * num(m.views), 0);
 
     const bRows = await ds.select(req, 'SELECT * FROM metrics_breakdown WHERE channel_id = ' + id + ' LIMIT 300');
     const breakdown = {};
@@ -264,7 +268,10 @@ router.get('/channels/:id', auth, async (req, res) => {
         views: sum('views'), watch_time_seconds: sum('watch_time_seconds'), revenue_cents: sum('revenue_cents'),
         likes: sum('likes'), comments: sum('comments'), shares: sum('shares'),
         subscribers_gained: sum('subscribers_gained'), subscribers_lost: sum('subscribers_lost'),
-        impressions: sum('impressions'), average_view_duration: sum('average_view_duration')
+        impressions: impSum,
+        ctr: impSum ? Math.round((ctrWeighted / impSum) * 100) / 100 : 0,
+        avg_view_percentage: viewsSum ? Math.round((pctWeighted / viewsSum) * 10) / 10 : 0,
+        average_view_duration: viewsSum ? Math.round(sum('watch_time_seconds') / viewsSum) : 0
       },
       breakdown
     });
