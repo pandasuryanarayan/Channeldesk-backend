@@ -10,6 +10,12 @@ function isoDaysAgo(n) {
   return new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
 }
 
+function isoDurationToSeconds(str) {
+  const m = /^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$/.exec(str || '');
+  if (!m) return 0;
+  return Math.round(Number(m[1] || 0) * 86400 + Number(m[2] || 0) * 3600 + Number(m[3] || 0) * 60 + Number(m[4] || 0));
+}
+
 async function upsertVideo(req, channel, vid) {
   const s = vid.snippet || {};
   const st = vid.statistics || {};
@@ -26,6 +32,10 @@ async function upsertVideo(req, channel, vid) {
     views: Number(st.viewCount || 0),
     likes: Number(st.likeCount || 0),
     comments: Number(st.commentCount || 0),
+    duration_seconds: isoDurationToSeconds(vid.contentDetails && vid.contentDetails.duration),
+    tags: (s.tags && s.tags.length ? s.tags.join(', ').slice(0, 250) : null),
+    privacy_status: (vid.status && vid.status.privacyStatus) || null,
+    category: s.categoryId || null,
     source: 'api'
   });
 }
@@ -83,6 +93,26 @@ async function syncYouTubeAnalytics(req, channel, token) {
     }
   } catch (e) {
     console.warn('[youtube] analytics per-video failed for channel ' + channel.id + ': ' + e.message);
+  }
+
+  // --- per video impressions + CTR (own call: not every channel has them)
+  try {
+    let startIndex = 1;
+    while (startIndex <= 151) {
+      const r = await gfetch(
+        `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}` +
+        '&metrics=impressions,impressionsClickThroughRate&dimensions=video&maxResults=50&sort=-impressions&startIndex=' + startIndex, token);
+      const rows = r.rows || [];
+      for (const row of rows) {
+        await updateVideoStats(req, channel, row[0], {
+          impressions: Number(row[1] || 0), impressions_ctr: Number(row[2] || 0)
+        });
+      }
+      if (rows.length < 50) break;
+      startIndex += 50;
+    }
+  } catch (e) {
+    console.warn('[youtube] per-video impressions failed for channel ' + channel.id + ': ' + e.message);
   }
 
   // --- daily channel totals (core metrics)
@@ -162,16 +192,24 @@ async function syncYouTubeAnalytics(req, channel, token) {
 async function syncYouTube(req, channel) {
   const token = await googleAccessToken(req, channel);
 
-  const ch = await gfetch(`${API}/channels?part=snippet,statistics,contentDetails&mine=true`, token);
+  const ch = await gfetch(`${API}/channels?part=snippet,statistics,contentDetails,brandingSettings&mine=true`, token);
   const item = ch.items && ch.items[0];
   if (!item) throw new Error('No YouTube channel on this Google account');
   const uploadsPlaylist = item.contentDetails.relatedPlaylists.uploads;
 
+  const branding = item.brandingSettings || {};
   await updateChannel(req, channel.id, {
     name: item.snippet.title,
     handle: item.snippet.customUrl || '',
     followers: Number(item.statistics.subscriberCount || 0),
-    avatar: (item.snippet.thumbnails && item.snippet.thumbnails.default && item.snippet.thumbnails.default.url) || null
+    avatar: (item.snippet.thumbnails && (item.snippet.thumbnails.medium || item.snippet.thumbnails.default) &&
+      (item.snippet.thumbnails.medium || item.snippet.thumbnails.default).url) || null,
+    description: (item.snippet.description || '').slice(0, 250) || null,
+    banner: (branding.image && branding.image.bannerExternalUrl) || null,
+    country: item.snippet.country || null,
+    channel_created_at: ds.fmtDT(item.snippet.publishedAt ? new Date(item.snippet.publishedAt) : null),
+    total_views: Number(item.statistics.viewCount || 0),
+    video_count: Number(item.statistics.videoCount || 0)
   });
 
   // Walk the uploads playlist (newest first) — cap at 200 videos.
@@ -187,7 +225,7 @@ async function syncYouTube(req, channel) {
 
   for (let i = 0; i < ids.length; i += 50) {
     const batch = ids.slice(i, i + 50);
-    const v = await gfetch(`${API}/videos?part=snippet,statistics,contentDetails&id=${batch.join(',')}`, token);
+    const v = await gfetch(`${API}/videos?part=snippet,statistics,contentDetails,status&id=${batch.join(',')}`, token);
     for (const vid of (v.items || [])) await upsertVideo(req, channel, vid);
   }
 

@@ -59,7 +59,10 @@ function mapChannel(r) {
   return {
     id: r.ROWID, platform: r.platform, platform_id: r.platform_id, name: r.name, handle: r.handle,
     avatar: r.avatar, followers: num(r.followers), connected_at: ds.parseDT(r.connected_at),
-    last_synced_at: ds.parseDT(r.last_synced_at)
+    last_synced_at: ds.parseDT(r.last_synced_at),
+    description: r.description || null, banner: r.banner || null, country: r.country || null,
+    channel_created_at: ds.parseDT(r.channel_created_at), total_views: num(r.total_views),
+    video_count: num(r.video_count)
   };
 }
 function mapUpload(r) {
@@ -70,6 +73,8 @@ function mapUpload(r) {
     watch_time_seconds: num(r.watch_time_seconds), revenue_cents: num(r.revenue_cents), source: r.source,
     avg_view_duration_seconds: num(r.avg_view_duration_seconds), avg_view_percentage: num(r.avg_view_percentage),
     impressions: num(r.impressions), impressions_ctr: num(r.impressions_ctr),
+    duration_seconds: num(r.duration_seconds), tags: r.tags || null, privacy_status: r.privacy_status || null,
+    category: r.category || null,
     created_at: ds.parseDT(r.created_at)
   };
 }
@@ -323,13 +328,36 @@ router.get('/analytics', auth, async (req, res) => {
       return { id: c.id, name: c.name, platform: c.platform, uploads: mine.length, views: mine.reduce((a, u) => a + u.views, 0) };
     }).sort((a, b) => b.uploads - a.uploads);
 
+    // subscribers / impressions come from metrics_daily (per channel)
+    let subGained = 0, subLost = 0, impressions = 0, ctrWeighted = 0, avgPctWeighted = 0, avgPctWeight = 0;
+    for (const c of channels) {
+      const mRows = await ds.select(req, 'SELECT * FROM metrics_daily WHERE channel_id = ' + c.id + ' LIMIT 300');
+      for (const m of mRows) {
+        const day = ds.parseDT(m.day);
+        if (!day || day < since30) continue;
+        subGained += num(m.subscribers_gained);
+        subLost += num(m.subscribers_lost);
+        impressions += num(m.impressions);
+        ctrWeighted += num(m.impressions) * num(m.impressions_ctr);
+        if (num(m.views)) { avgPctWeighted += num(m.average_view_percentage) * num(m.views); avgPctWeight += num(m.views); }
+      }
+    }
+
     res.json({
       kpi: {
         views30d: views,
         watchTimeSeconds: watch,
         avgViewDurationSeconds: views ? Math.round(watch / views) : 0,
         revenueCents: last30.reduce((a, u) => a + u.revenue_cents, 0),
-        uploads30d: last30.length
+        uploads30d: last30.length,
+        likes: last30.reduce((a, u) => a + u.likes, 0),
+        comments: last30.reduce((a, u) => a + u.comments, 0),
+        shares: last30.reduce((a, u) => a + u.shares, 0),
+        impressions,
+        ctr: impressions ? Math.round((ctrWeighted / impressions) * 100) / 100 : 0,
+        subscribersGained: subGained,
+        subscribersLost: subLost,
+        avgViewPercentage: avgPctWeight ? Math.round((avgPctWeighted / avgPctWeight) * 10) / 10 : 0
       },
       weekly: bucketWeeks(uploads, 8),
       byChannel,
