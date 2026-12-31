@@ -189,6 +189,125 @@ async function syncYouTubeAnalytics(req, channel, token) {
   }
 }
 
+
+// ---------------------------------------------------------------- extra data
+async function clearWhere(req, table, where) {
+  const rows = await ds.select(req, 'SELECT ROWID FROM ' + table + ' WHERE ' + where + ' LIMIT 300');
+  for (const r of rows) await ds.table(req, table).deleteRow(String(r.ROWID));
+}
+
+async function uploadIdOf(req, channel, videoId) {
+  const rows = await ds.select(req,
+    "SELECT ROWID FROM uploads WHERE channel_id = " + channel.id + " AND external_id = '" + ds.esc(videoId) + "' LIMIT 1");
+  return rows.length ? String(rows[0].ROWID) : null;
+}
+
+// Playlists of the channel (youtube.readonly is enough).
+async function syncPlaylists(req, channel, token) {
+  await clearWhere(req, 'playlists', 'channel_id = ' + channel.id);
+  const r = await gfetch(`${API}/playlists?part=snippet,contentDetails&mine=true&maxResults=50`, token);
+  for (const p of (r.items || [])) {
+    await ds.table(req, 'playlists').insertRow({
+      channel_id: String(channel.id), playlist_id: p.id,
+      title: String((p.snippet && p.snippet.title) || '').slice(0, 250),
+      item_count: Number((p.contentDetails && p.contentDetails.itemCount) || 0),
+      published_at: ds.fmtDT(p.snippet && p.snippet.publishedAt ? new Date(p.snippet.publishedAt) : null)
+    });
+  }
+  return (r.items || []).length;
+}
+
+// Top comments + a few replies for the given videos (needs youtube.force-ssl).
+async function syncComments(req, channel, token, videoIds) {
+  for (const vid of videoIds) {
+    try {
+      const upId = await uploadIdOf(req, channel, vid);
+      if (!upId) continue;
+      await clearWhere(req, 'comments', 'upload_id = ' + upId);
+      const r = await gfetch(`${API}/commentThreads?part=snippet,replies&videoId=${vid}&maxResults=50&order=relevance`, token);
+      const rows = [];
+      for (const t of (r.items || [])) {
+        const top = t.snippet && t.snippet.topLevelComment;
+        if (!top || !top.snippet) continue;
+        rows.push({
+          upload_id: upId, channel_id: String(channel.id), comment_id: top.id,
+          author: String(top.snippet.authorDisplayName || '').slice(0, 120),
+          text: String(top.snippet.textDisplay || top.snippet.textOriginal || '').replace(/\s+/g, ' ').slice(0, 250),
+          likes: Number(top.snippet.likeCount || 0), is_reply: 'false',
+          published_at: ds.fmtDT(top.snippet.publishedAt ? new Date(top.snippet.publishedAt) : null)
+        });
+        for (const c of (((t.replies || {}).comments) || []).slice(0, 5)) {
+          const cs = c.snippet || {};
+          rows.push({
+            upload_id: upId, channel_id: String(channel.id), comment_id: c.id,
+            author: String(cs.authorDisplayName || '').slice(0, 120),
+            text: String(cs.textDisplay || cs.textOriginal || '').replace(/\s+/g, ' ').slice(0, 250),
+            likes: Number(cs.likeCount || 0), is_reply: 'true',
+            published_at: ds.fmtDT(cs.publishedAt ? new Date(cs.publishedAt) : null)
+          });
+        }
+      }
+      for (const row of rows) await ds.table(req, 'comments').insertRow(row);
+    } catch (e) {
+      console.warn('[youtube] comments failed for ' + vid + ': ' + e.message);
+    }
+  }
+}
+
+// Audience-retention curve: 100 buckets of elapsedVideoTimeRatio (needs enough views).
+async function syncRetention(req, channel, token, videoIds) {
+  const start = isoDaysAgo(30);
+  const end = isoDaysAgo(2);
+  for (const vid of videoIds) {
+    try {
+      const upId = await uploadIdOf(req, channel, vid);
+      if (!upId) continue;
+      await clearWhere(req, 'retention', 'upload_id = ' + upId);
+      const r = await gfetch(
+        `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}` +
+        '&metrics=audienceWatchRatio,relativeRetentionPerformance&dimensions=elapsedVideoTimeRatio' +
+        '&filters=video==' + encodeURIComponent(vid), token);
+      const rows = (r.rows || []).map(function (x) {
+        return { upload_id: upId, channel_id: String(channel.id), bucket: Number(x[0] || 0),
+          watch_ratio: Number(x[1] || 0), relative_perf: Number(x[2] || 0) };
+      });
+      for (const row of rows) await ds.table(req, 'retention').insertRow(row);
+    } catch (e) {
+      console.warn('[youtube] retention failed for ' + vid + ': ' + e.message);
+    }
+  }
+}
+
+// Traffic sources per video (video x insightTrafficSourceType).
+async function syncVideoTraffic(req, channel, token) {
+  await clearWhere(req, 'video_breakdown', 'channel_id = ' + channel.id);
+  const upRows = await ds.select(req,
+    'SELECT ROWID, external_id FROM uploads WHERE channel_id = ' + channel.id + ' LIMIT 300');
+  const map = {};
+  upRows.forEach(function (r) { if (r.external_id) map[r.external_id] = String(r.ROWID); });
+  const start = isoDaysAgo(30);
+  const end = isoDaysAgo(2);
+  let startIndex = 1;
+  while (startIndex <= 101) {
+    const r = await gfetch(
+      `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}` +
+      '&metrics=views,estimatedMinutesWatched&dimensions=video,insightTrafficSourceType&sort=-views' +
+      '&maxResults=50&startIndex=' + startIndex, token);
+    const rows = r.rows || [];
+    for (const row of rows) {
+      const upId = map[row[0]];
+      if (!upId) continue;
+      await ds.table(req, 'video_breakdown').insertRow({
+        upload_id: upId, channel_id: String(channel.id), kind: 'traffic_source',
+        label: String(row[1] || '').slice(0, 120),
+        views: Math.round(Number(row[2] || 0)), watch_time_seconds: Math.round(Number(row[3] || 0) * 60)
+      });
+    }
+    if (rows.length < 50) break;
+    startIndex += 50;
+  }
+}
+
 async function syncYouTube(req, channel) {
   const token = await googleAccessToken(req, channel);
 
@@ -230,6 +349,20 @@ async function syncYouTube(req, channel) {
   }
 
   await syncYouTubeAnalytics(req, channel, token);
+
+  // top videos by views feed the comment + retention fetches (kept small for quota)
+  let topIds = [];
+  try {
+    const topRows = await ds.select(req,
+      'SELECT ROWID, external_id FROM uploads WHERE channel_id = ' + channel.id + ' ORDER BY views DESC LIMIT 8');
+    topIds = topRows.map(function (r) { return r.external_id; }).filter(Boolean);
+  } catch (e) { console.warn('[youtube] top videos lookup failed: ' + e.message); }
+
+  try { await syncPlaylists(req, channel, token); } catch (e) { console.warn('[youtube] playlists failed: ' + e.message); }
+  try { await syncVideoTraffic(req, channel, token); } catch (e) { console.warn('[youtube] video traffic failed: ' + e.message); }
+  try { await syncComments(req, channel, token, topIds.slice(0, 5)); } catch (e) { console.warn('[youtube] comments failed: ' + e.message); }
+  try { await syncRetention(req, channel, token, topIds.slice(0, 3)); } catch (e) { console.warn('[youtube] retention failed: ' + e.message); }
+
   return { videos: ids.length };
 }
 

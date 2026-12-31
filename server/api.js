@@ -148,6 +148,41 @@ router.get('/uploads', auth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+router.get('/uploads/:id', auth, async (req, res) => {
+  try {
+    const id = String(req.params.id);
+    const rows = await ds.select(req, 'SELECT * FROM uploads WHERE ROWID = ' + id + ' AND user_id = ' + req.userId);
+    if (!rows.length) return res.status(404).json({ error: 'Upload not found' });
+    const upload = mapUpload(rows[0]);
+
+    let channel = null;
+    if (upload.channel_id) {
+      const chRows = await ds.select(req, 'SELECT * FROM channels WHERE ROWID = ' + upload.channel_id + ' LIMIT 1');
+      if (chRows.length) channel = mapChannel(chRows[0]);
+    }
+
+    const cRows = await ds.select(req, 'SELECT * FROM comments WHERE upload_id = ' + id + ' LIMIT 100');
+    const comments = cRows.map((c) => ({
+      id: c.comment_id, author: c.author, text: c.text, likes: num(c.likes),
+      is_reply: c.is_reply === 'true', published_at: ds.parseDT(c.published_at)
+    }));
+
+    const rRows = await ds.select(req, 'SELECT * FROM retention WHERE upload_id = ' + id + ' LIMIT 300');
+    const retention = rRows.map((r) => ({
+      bucket: num(r.bucket), watch_ratio: num(r.watch_ratio), relative_perf: num(r.relative_perf)
+    })).sort((a, b) => a.bucket - b.bucket);
+
+    const bRows = await ds.select(req, 'SELECT * FROM video_breakdown WHERE upload_id = ' + id + ' LIMIT 100');
+    const traffic = bRows.map((b) => ({ label: b.label, views: num(b.views), watch_time_seconds: num(b.watch_time_seconds) }))
+      .sort((a, b) => b.views - a.views);
+
+    res.json({
+      upload: Object.assign({}, upload, { channel: channel ? channel.name : null, platform: channel ? channel.platform : null }),
+      channel, comments, retention, traffic
+    });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 const FORMATS = ['video', 'short', 'reel', 'post'];
 const STATUSES = ['published', 'scheduled', 'draft'];
 
@@ -250,6 +285,11 @@ router.get('/channels/:id', auth, async (req, res) => {
     const viewsSum = sum('views');
     const pctWeighted = recentM.reduce((a, m) => a + num(m.average_view_percentage) * num(m.views), 0);
 
+    const pRows = await ds.select(req, 'SELECT * FROM playlists WHERE channel_id = ' + id + ' LIMIT 100');
+    const playlists = pRows.map((p) => ({
+      id: p.playlist_id, title: p.title, item_count: num(p.item_count), published_at: ds.parseDT(p.published_at)
+    })).sort((a, b) => b.item_count - a.item_count);
+
     const bRows = await ds.select(req, 'SELECT * FROM metrics_breakdown WHERE channel_id = ' + id + ' LIMIT 300');
     const breakdown = {};
     for (const b of bRows) {
@@ -273,7 +313,8 @@ router.get('/channels/:id', auth, async (req, res) => {
         avg_view_percentage: viewsSum ? Math.round((pctWeighted / viewsSum) * 10) / 10 : 0,
         average_view_duration: viewsSum ? Math.round(sum('watch_time_seconds') / viewsSum) : 0
       },
-      breakdown
+      breakdown,
+      playlists
     });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
