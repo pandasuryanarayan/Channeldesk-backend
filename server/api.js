@@ -63,7 +63,8 @@ function mapChannel(r) {
     description: r.description || null, banner: r.banner || null, country: r.country || null,
     channel_created_at: ds.parseDT(r.channel_created_at), total_views: num(r.total_views),
     video_count: num(r.video_count), keywords: r.keywords || null, default_language: r.default_language || null,
-    topics: r.topics || null, trailer_video_id: r.trailer_video_id || null
+    topics: r.topics || null, trailer_video_id: r.trailer_video_id || null,
+    currency: r.currency || (r.platform === 'youtube' ? 'USD' : 'INR')
   };
 }
 function mapUpload(r) {
@@ -423,7 +424,8 @@ router.get('/analytics', auth, async (req, res) => {
         ctr: impressions ? Math.round((ctrWeighted / impressions) * 100) / 100 : 0,
         subscribersGained: subGained,
         subscribersLost: subLost,
-        avgViewPercentage: avgPctWeight ? Math.round((avgPctWeighted / avgPctWeight) * 10) / 10 : 0
+        avgViewPercentage: avgPctWeight ? Math.round((avgPctWeighted / avgPctWeight) * 10) / 10 : 0,
+        currency: channels.length ? (channels[0].currency || 'USD') : 'USD'
       },
       weekly: bucketWeeks(uploads, 8),
       byChannel,

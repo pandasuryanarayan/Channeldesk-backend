@@ -453,6 +453,7 @@ async function syncYouTube(req, channel) {
       ? String(item.brandingSettings.channel.keywords).slice(0, 250) : null,
     default_language: item.snippet.defaultLanguage || null,
     trailer_video_id: (brandingSettings.channel && brandingSettings.channel.unsubscribedTrailer) || null,
+    currency: (process.env.YOUTUBE_CURRENCY || 'USD').toUpperCase(),
     topics: (item.topicDetails && item.topicDetails.topicCategories)
       ? item.topicDetails.topicCategories.map(function (u) { return String(u).split('/').pop(); }).join(', ').slice(0, 250)
       : null
