@@ -85,12 +85,12 @@ async function syncYouTubeAnalytics(req, channel, token) {
     console.warn('[youtube] analytics per-video failed for channel ' + channel.id + ': ' + e.message);
   }
 
-  // --- daily channel totals
+  // --- daily channel totals (core metrics)
   try {
     const r = await gfetch(
       `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}` +
-      '&metrics=views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,likes,comments,shares,' +
-      'subscribersGained,subscribersLost,impressions,impressionsClickThroughRate&dimensions=day', token);
+      '&metrics=views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,likes,comments,shares' +
+      '&dimensions=day', token);
     for (const row of (r.rows || [])) {
       await upsertDaily(req, channel.id, row[0], {
         views: Number(row[1] || 0),
@@ -99,15 +99,29 @@ async function syncYouTubeAnalytics(req, channel, token) {
         average_view_percentage: Number(row[4] || 0),
         likes: Number(row[5] || 0),
         comments: Number(row[6] || 0),
-        shares: Number(row[7] || 0),
-        subscribers_gained: Number(row[8] || 0),
-        subscribers_lost: Number(row[9] || 0),
-        impressions: Number(row[10] || 0),
-        impressions_ctr: Number(row[11] || 0)
+        shares: Number(row[7] || 0)
       });
     }
   } catch (e) {
     console.warn('[youtube] analytics daily failed for channel ' + channel.id + ': ' + e.message);
+  }
+
+  // --- daily subscriber / impression metrics (kept in a separate call so a
+  // missing metric cannot wipe the core numbers)
+  try {
+    const r = await gfetch(
+      `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}` +
+      '&metrics=subscribersGained,subscribersLost,impressions,impressionsClickThroughRate&dimensions=day', token);
+    for (const row of (r.rows || [])) {
+      await upsertDaily(req, channel.id, row[0], {
+        subscribers_gained: Number(row[1] || 0),
+        subscribers_lost: Number(row[2] || 0),
+        impressions: Number(row[3] || 0),
+        impressions_ctr: Number(row[4] || 0)
+      });
+    }
+  } catch (e) {
+    console.warn('[youtube] subscriber/impression metrics failed for channel ' + channel.id + ': ' + e.message);
   }
 
   // Revenue — only for channels in the YouTube Partner Program and only with
