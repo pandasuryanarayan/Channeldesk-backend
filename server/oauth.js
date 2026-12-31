@@ -2,10 +2,27 @@
 const express = require('express');
 const crypto = require('crypto');
 const ds = require('./ds');
+const { syncChannel } = require('./sync');
 const { encrypt } = require('./lib/crypto');
 const { setSession, clearSession, readSession, setState, readState } = require('./lib/session');
 
 const router = express.Router();
+
+// After a channel is connected, pull its uploads and analytics in the background
+// so the dashboard has data as soon as the user lands on it.
+function kickSync(req, platform, platformId) {
+  const where = "user_id = " + req.userId + " AND platform = '" + ds.esc(platform) + "'" +
+    (platformId ? " AND platform_id = '" + ds.esc(platformId) + "'" : '');
+  ds.select(req, 'SELECT * FROM channels WHERE ' + where + ' LIMIT 20')
+    .then(function (rows) {
+      rows.forEach(function (row) {
+        syncChannel(req, row).then(function (r) {
+          if (!r.ok) console.error('[connect] sync failed: ' + r.error);
+        }).catch(function (e) { console.error('[connect] sync failed: ' + e.message); });
+      });
+    })
+    .catch(function (e) { console.error('[connect] sync lookup failed: ' + e.message); });
+}
 
 // Insert or update a channel row for this user (Data Store has no unique keys).
 async function upsertChannel(req, uid, f) {
@@ -169,6 +186,7 @@ router.get('/auth/connect/google/callback', requireUser, async (req, res) => {
     };
     if (t.json.refresh_token) ytRow.refresh_token = encrypt(t.json.refresh_token);
     await upsertChannel(req, req.userId, ytRow);
+    kickSync(req, 'youtube', item.id);
     res.redirect(front() + '/connect.html?connected=youtube');
   } catch (e) {
     fail(res, e.message);
@@ -215,6 +233,7 @@ router.get('/auth/connect/facebook/callback', requireUser, async (req, res) => {
       count++;
     }
     if (!count) return fail(res, 'No Facebook Page found for that account');
+    kickSync(req, 'facebook');
     res.redirect(front() + '/connect.html?connected=facebook');
   } catch (e) {
     fail(res, e.message);
@@ -265,6 +284,7 @@ router.get('/auth/connect/instagram/callback', requireUser, async (req, res) => 
       handle: '@' + me.json.username, avatar: me.json.profile_picture_url || null,
       followers: Number(me.json.followers_count || 0), access_token: encrypt(token)
     });
+    kickSync(req, 'instagram');
     res.redirect(front() + '/connect.html?connected=instagram');
   } catch (e) {
     fail(res, e.message);
