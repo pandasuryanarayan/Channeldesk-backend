@@ -30,41 +30,80 @@ async function upsertVideo(req, channel, vid) {
   });
 }
 
-async function setWatchTime(req, channel, videoId, seconds) {
+async function updateVideoStats(req, channel, videoId, fields) {
   const rows = await ds.select(req,
     "SELECT ROWID FROM uploads WHERE channel_id = " + channel.id +
     " AND external_id = '" + ds.esc(videoId) + "' LIMIT 1");
   if (!rows.length) return;
-  await ds.table(req, 'uploads').updateRow({ ROWID: String(rows[0].ROWID), watch_time_seconds: seconds });
+  await ds.table(req, 'uploads').updateRow(Object.assign({ ROWID: String(rows[0].ROWID) }, fields));
+}
+
+// Replace one breakdown (traffic source, age/gender, country, device) for a channel.
+async function replaceBreakdown(req, channel, kind, rows) {
+  const old = await ds.select(req,
+    "SELECT ROWID FROM metrics_breakdown WHERE channel_id = " + channel.id +
+    " AND kind = '" + ds.esc(kind) + "' LIMIT 300");
+  for (const r of old) await ds.table(req, 'metrics_breakdown').deleteRow(String(r.ROWID));
+  for (const row of rows) {
+    await ds.table(req, 'metrics_breakdown').insertRow({
+      channel_id: String(channel.id), kind, label: String(row.label == null ? '' : row.label).slice(0, 120),
+      views: Math.round(Number(row.views || 0)),
+      watch_time_seconds: Math.round(Number(row.seconds || 0)),
+      updated_at: ds.fmtDT(new Date())
+    });
+  }
 }
 
 async function syncYouTubeAnalytics(req, channel, token) {
   const start = isoDaysAgo(30);
   const end = isoDaysAgo(2); // Analytics data lags a couple of days
 
-  // Per video: watch time
+  // --- per video: views, watch time, avg view duration / percentage, likes, comments, shares
   try {
-    const r = await gfetch(
-      `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}` +
-      '&metrics=views,estimatedMinutesWatched&dimensions=video&maxResults=50&sort=-views', token);
-    for (const row of (r.rows || [])) {
-      const videoId = row[0];
-      const minutes = Number(row[2] || 0);
-      await setWatchTime(req, channel, videoId, Math.round(minutes * 60));
+    let startIndex = 1;
+    while (startIndex <= 151) {
+      const r = await gfetch(
+        `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}` +
+        '&metrics=views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,likes,comments,shares' +
+        '&dimensions=video&maxResults=50&sort=-views&startIndex=' + startIndex, token);
+      const rows = r.rows || [];
+      for (const row of rows) {
+        await updateVideoStats(req, channel, row[0], {
+          views: Number(row[1] || 0),
+          watch_time_seconds: Math.round(Number(row[2] || 0) * 60),
+          avg_view_duration_seconds: Math.round(Number(row[3] || 0)),
+          avg_view_percentage: Number(row[4] || 0),
+          likes: Number(row[5] || 0),
+          comments: Number(row[6] || 0),
+          shares: Number(row[7] || 0)
+        });
+      }
+      if (rows.length < 50) break;
+      startIndex += 50;
     }
   } catch (e) {
     console.warn('[youtube] analytics per-video failed for channel ' + channel.id + ': ' + e.message);
   }
 
-  // Daily channel totals
+  // --- daily channel totals
   try {
     const r = await gfetch(
       `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}` +
-      '&metrics=views,estimatedMinutesWatched&dimensions=day', token);
+      '&metrics=views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,likes,comments,shares,' +
+      'subscribersGained,subscribersLost,impressions,impressionsClickThroughRate&dimensions=day', token);
     for (const row of (r.rows || [])) {
       await upsertDaily(req, channel.id, row[0], {
         views: Number(row[1] || 0),
-        watch_time_seconds: Math.round(Number(row[2] || 0) * 60)
+        watch_time_seconds: Math.round(Number(row[2] || 0) * 60),
+        average_view_duration: Math.round(Number(row[3] || 0)),
+        average_view_percentage: Number(row[4] || 0),
+        likes: Number(row[5] || 0),
+        comments: Number(row[6] || 0),
+        shares: Number(row[7] || 0),
+        subscribers_gained: Number(row[8] || 0),
+        subscribers_lost: Number(row[9] || 0),
+        impressions: Number(row[10] || 0),
+        impressions_ctr: Number(row[11] || 0)
       });
     }
   } catch (e) {
@@ -82,6 +121,27 @@ async function syncYouTubeAnalytics(req, channel, token) {
     }
   } catch (e) {
     if (e.status !== 403) console.warn('[youtube] revenue failed for channel ' + channel.id + ': ' + e.message);
+  }
+
+  // --- breakdowns for the 30-day window: traffic sources, age/gender, country, device
+  const BREAKDOWNS = [
+    ['traffic_source', 'insightTrafficSourceType'],
+    ['age_gender', 'ageGender'],
+    ['country', 'country'],
+    ['device', 'deviceType']
+  ];
+  for (const [kind, dim] of BREAKDOWNS) {
+    try {
+      const r = await gfetch(
+        `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}` +
+        '&metrics=views,estimatedMinutesWatched&dimensions=' + dim + '&sort=-views&maxResults=25', token);
+      const rows = (r.rows || []).map(function (x) {
+        return { label: x[0], views: x[1], seconds: Number(x[2] || 0) * 60 };
+      });
+      await replaceBreakdown(req, channel, kind, rows);
+    } catch (e) {
+      console.warn('[youtube] ' + kind + ' breakdown failed for channel ' + channel.id + ': ' + e.message);
+    }
   }
 }
 

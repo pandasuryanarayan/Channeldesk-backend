@@ -68,6 +68,8 @@ function mapUpload(r) {
     status: r.status, publish_at: ds.parseDT(r.publish_at), video_url: r.video_url, thumbnail_url: r.thumbnail_url,
     views: num(r.views), likes: num(r.likes), comments: num(r.comments), saves: num(r.saves), shares: num(r.shares),
     watch_time_seconds: num(r.watch_time_seconds), revenue_cents: num(r.revenue_cents), source: r.source,
+    avg_view_duration_seconds: num(r.avg_view_duration_seconds), avg_view_percentage: num(r.avg_view_percentage),
+    impressions: num(r.impressions), impressions_ctr: num(r.impressions_ctr),
     created_at: ds.parseDT(r.created_at)
   };
 }
@@ -239,6 +241,12 @@ router.get('/channels/:id', auth, async (req, res) => {
     const recentM = mRows.filter((m) => ds.parseDT(m.day) && ds.parseDT(m.day) >= since30);
     const sum = (f) => recentM.reduce((a, m) => a + num(m[f]), 0);
 
+    const bRows = await ds.select(req, 'SELECT * FROM metrics_breakdown WHERE channel_id = ' + id + ' LIMIT 300');
+    const breakdown = {};
+    for (const b of bRows) {
+      (breakdown[b.kind] = breakdown[b.kind] || []).push({ label: b.label, views: num(b.views), watch_time_seconds: num(b.watch_time_seconds) });
+    }
+
     res.json({
       channel: Object.assign({}, channel, {
         uploads_month: uploads.filter((u) => u.publish_at && u.publish_at >= ms).length,
@@ -248,8 +256,12 @@ router.get('/channels/:id', auth, async (req, res) => {
       uploads: uploads.slice(0, 50),
       insights: {
         reach: sum('reach'), profile_views: sum('profile_views'), engagements: sum('engagements'),
-        views: sum('views'), watch_time_seconds: sum('watch_time_seconds'), revenue_cents: sum('revenue_cents')
-      }
+        views: sum('views'), watch_time_seconds: sum('watch_time_seconds'), revenue_cents: sum('revenue_cents'),
+        likes: sum('likes'), comments: sum('comments'), shares: sum('shares'),
+        subscribers_gained: sum('subscribers_gained'), subscribers_lost: sum('subscribers_lost'),
+        impressions: sum('impressions'), average_view_duration: sum('average_view_duration')
+      },
+      breakdown
     });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
