@@ -446,7 +446,7 @@ async function syncVideoTraffic(req, channel, token) {
   }
 }
 
-async function syncYouTube(req, channel) {
+async function syncYouTube(req, channel, onQuick) {
   const token = await googleAccessToken(req, channel);
 
   // Revenue currency: the AdSense account's own currency when we can read it,
@@ -498,6 +498,10 @@ async function syncYouTube(req, channel) {
     const v = await gfetch(`${API}/videos?part=snippet,statistics,contentDetails,status&id=${batch.join(',')}`, token);
     for (const vid of (v.items || [])) await upsertVideo(req, channel, vid);
   }
+
+  // quick phase done — the uploads list and their stats are stored, so the page can
+  // show fresh data while the slow analytics pass continues
+  if (onQuick) { try { await onQuick(); } catch (e) { /* best effort */ } }
 
   await syncYouTubeAnalytics(req, channel, token);
 

@@ -18,10 +18,19 @@ function toChannel(r) {
 async function syncChannel(req, rawRow) {
   const channel = toChannel(rawRow);
   store.clearUploadIndex(channel.id);
+  // Called by the service as soon as the uploads/posts are stored — the page then
+  // already shows fresh data while the analytics pass finishes.
+  const markQuick = async function () {
+    try {
+      await ds.table(req, 'channels').updateRow({
+        ROWID: String(channel.id), last_synced_at: ds.fmtDT(new Date())
+      });
+    } catch (e) { /* best effort */ }
+  };
   try {
-    if (channel.platform === 'youtube') await syncYouTube(req, channel);
-    else if (channel.platform === 'instagram') await syncInstagram(req, channel);
-    else if (channel.platform === 'facebook') await syncFacebook(req, channel);
+    if (channel.platform === 'youtube') await syncYouTube(req, channel, markQuick);
+    else if (channel.platform === 'instagram') await syncInstagram(req, channel, markQuick);
+    else if (channel.platform === 'facebook') await syncFacebook(req, channel, markQuick);
     await ds.table(req, 'channels').updateRow({ ROWID: String(channel.id), last_synced_at: ds.fmtDT(new Date()) });
     return { id: channel.id, platform: channel.platform, ok: true };
   } catch (e) {

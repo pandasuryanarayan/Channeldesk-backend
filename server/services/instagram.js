@@ -47,7 +47,7 @@ async function replaceBreakdown(req, channel, kind, rows) {
   }
 }
 
-async function syncInstagram(req, channel) {
+async function syncInstagram(req, channel, onQuick) {
   const token = decrypt(channel.access_token);
   if (!token) throw new Error('Instagram channel ' + channel.id + ' has no access token');
   const igId = channel.platform_id;
@@ -117,6 +117,9 @@ async function syncInstagram(req, channel) {
       source: 'api'
     });
   });
+
+  // quick phase done — uploads are stored; the insights/comments pass continues
+  if (onQuick) { try { await onQuick(); } catch (e) { /* best effort */ } }
 
   // 3) comment text on the newest 10 posts
   await pool(list.slice(0, 10), 2, async function (m) {

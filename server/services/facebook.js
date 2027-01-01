@@ -20,7 +20,7 @@ async function jget(url) {
   return json;
 }
 
-async function syncFacebook(req, channel) {
+async function syncFacebook(req, channel, onQuick) {
   const token = decrypt(channel.access_token); // Page access token
   if (!token) throw new Error('Facebook channel ' + channel.id + ' has no access token');
   const pageId = channel.platform_id;
@@ -89,6 +89,9 @@ async function syncFacebook(req, channel) {
       views: ex.views, likes, comments, shares, clicks: ex.clicks, reactions: ex.reactions, source: 'api'
     });
   });
+
+  // quick phase done — posts are stored; insights/comments continue
+  if (onQuick) { try { await onQuick(); } catch (e) { /* best effort */ } }
 
   // comment text on the newest 10 posts (needs pages_read_user_content)
   await pool(list.slice(0, 10), 2, async function (p) {

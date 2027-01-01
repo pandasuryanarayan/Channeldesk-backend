@@ -9,7 +9,11 @@ const ds = require('./ds');
 const { syncChannel } = require('./sync');
 
 let ctx = null;      // an Express req, used to initialise the Catalyst SDK in the worker
-let busy = false;
+
+// Several channels can sync at the same time — the work is network-bound.
+const MAX_CONCURRENT = 3;
+let running = 0;
+const inFlight = new Set();
 
 function setContext(req) {
   if (req) ctx = req;
@@ -45,19 +49,13 @@ async function getJob(userId, id) {
   };
 }
 
-// One step of the worker: take the oldest queued job and run it.
-async function processNext() {
-  if (busy || !ctx) return;
-  busy = true;
+// Run one job to completion and record the outcome on its row.
+async function runJob(job) {
+  const id = String(job.ROWID);
   try {
-    const rows = await ds.select(ctx, "SELECT * FROM jobs WHERE status = 'queued' LIMIT 5");
-    const job = rows[0];
-    if (!job) return;
-
     await ds.table(ctx, 'jobs').updateRow({
-      ROWID: String(job.ROWID), status: 'running', started_at: ds.fmtDT(new Date())
+      ROWID: id, status: 'running', started_at: ds.fmtDT(new Date())
     });
-
     let error = null;
     try {
       const chRows = await ds.select(ctx, 'SELECT * FROM channels WHERE ROWID = ' + job.channel_id);
@@ -65,19 +63,37 @@ async function processNext() {
       const res = await syncChannel(ctx, chRows[0]);
       if (res && res.ok === false) error = res.error || 'sync failed';
     } catch (e) {
-      error = e.message;
+      error = e.message || String(e);
     }
-
     await ds.table(ctx, 'jobs').updateRow({
-      ROWID: String(job.ROWID),
+      ROWID: id,
       status: error ? 'failed' : 'done',
       error: error ? String(error).slice(0, 250) : null,
       finished_at: ds.fmtDT(new Date())
     });
   } catch (e) {
-    console.error('[jobs] ' + e.message);
+    console.error('[jobs] run ' + id + ' failed: ' + (e && e.message));
   } finally {
-    busy = false;
+    inFlight.delete(id);
+    running--;
+  }
+}
+
+// Worker tick: start queued jobs while there is a free slot.
+async function processNext() {
+  if (!ctx || running >= MAX_CONCURRENT) return;
+  try {
+    const rows = await ds.select(ctx, "SELECT * FROM jobs WHERE status = 'queued' LIMIT 5");
+    for (const job of rows) {
+      if (running >= MAX_CONCURRENT) break;
+      const id = String(job.ROWID);
+      if (inFlight.has(id)) continue;
+      inFlight.add(id);
+      running++;
+      runJob(job);            // not awaited — several run side by side
+    }
+  } catch (e) {
+    console.error('[jobs] ' + e.message);
   }
 }
 
@@ -99,7 +115,7 @@ async function failStale() {
 }
 
 function start() {
-  setInterval(function () { processNext(); }, 2500);
+  setInterval(function () { processNext(); }, 1000);
   setInterval(function () { failStale(); }, 60000);
 }
 
