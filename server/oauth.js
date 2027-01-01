@@ -231,6 +231,11 @@ router.get('/auth/connect/facebook/callback', requireUser, async (req, res) => {
     const fbToken = t.json.access_token;
     const pageMap = new Map();
 
+    try {
+      const perms = await getJson('https://graph.facebook.com/v21.0/me/permissions?access_token=' + encodeURIComponent(fbToken));
+      if (perms.ok) console.log('[fb] perms ' + JSON.stringify((perms.json.data || []).map(function (p) { return p.permission + ':' + p.status; })));
+    } catch (e) { /* diagnostics only */ }
+
     const pages = await getJson(
       'https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token,followers_count,link&limit=100&access_token=' +
       encodeURIComponent(fbToken));
