@@ -74,7 +74,7 @@ async function syncFacebook(req, channel) {
   });
 
   // write the posts in parallel
-  await pool(list, 5, async function (p, i) {
+  await pool(list, 2, async function (p, i) {
     const ex = extra[i] || { views: 0, clicks: 0, reactions: null, likeTotal: 0 };
     let likes = p.likes && p.likes.summary ? p.likes.summary.total_count : 0;
     if (!likes && ex.likeTotal) likes = ex.likeTotal;
@@ -91,7 +91,7 @@ async function syncFacebook(req, channel) {
   });
 
   // comment text on the newest 10 posts (needs pages_read_user_content)
-  await pool(list.slice(0, 10), 4, async function (p) {
+  await pool(list.slice(0, 10), 2, async function (p) {
     try {
       const cm = await jget(`${G}/${p.id}/comments?fields=message,from,created_time,like_count&limit=25&access_token=${token}`);
       const comments = cm.data || [];

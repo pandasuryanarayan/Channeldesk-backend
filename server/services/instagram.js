@@ -95,7 +95,7 @@ async function syncInstagram(req, channel) {
   });
 
   // 2) write the uploads in parallel
-  await pool(list, 5, async function (m, i) {
+  await pool(list, 2, async function (m, i) {
     const ins = insights[i] || {};
     const isReel = (m.media_product_type || '').toUpperCase() === 'REELS';
     const title = (m.caption || '').split('\n')[0].slice(0, 120) || 'Instagram ' + (isReel ? 'reel' : 'post');
@@ -119,7 +119,7 @@ async function syncInstagram(req, channel) {
   });
 
   // 3) comment text on the newest 10 posts
-  await pool(list.slice(0, 10), 4, async function (m) {
+  await pool(list.slice(0, 10), 2, async function (m) {
     try {
       const cm = await jget(`${G}/${m.id}/comments?fields=text,timestamp,username,like_count&limit=25&access_token=${token}`);
       const comments = cm.data || [];

@@ -1,6 +1,6 @@
 'use strict';
 const ds = require('../ds');
-const { updateChannel, upsertUpload, upsertDaily } = require('../store');
+const { updateChannel, upsertUpload, upsertDaily, withRetry } = require('../store');
 const { googleAccessToken, gfetch } = require('./google');
 const { pool } = require('../lib/pool');
 
@@ -104,16 +104,16 @@ async function replaceBreakdown(req, channel, kind, rows) {
   const old = await ds.select(req,
     "SELECT ROWID FROM metrics_breakdown WHERE channel_id = " + channel.id +
     " AND kind = '" + ds.esc(kind) + "' LIMIT 300");
-  if (old.length) await ds.table(req, 'metrics_breakdown').deleteRows(old.map(function (r) { return String(r.ROWID); }));
+  if (old.length) await withRetry(function () { return ds.table(req, 'metrics_breakdown').deleteRows(old.map(function (r) { return String(r.ROWID); })); });
   if (rows.length) {
-    await ds.table(req, 'metrics_breakdown').insertRows(rows.map(function (row) {
+    await withRetry(function () { return ds.table(req, 'metrics_breakdown').insertRows(rows.map(function (row) {
       return {
         channel_id: String(channel.id), kind, label: String(row.label == null ? '' : row.label).slice(0, 120),
         views: Math.round(Number(row.views || 0)),
         watch_time_seconds: Math.round(Number(row.seconds || 0)),
         updated_at: ds.fmtDT(new Date())
       };
-    }));
+    })); });
   }
 }
 
@@ -252,7 +252,7 @@ async function syncYouTubeAnalytics(req, channel, token) {
 // ---------------------------------------------------------------- extra data
 async function clearWhere(req, table, where) {
   const rows = await ds.select(req, 'SELECT ROWID FROM ' + table + ' WHERE ' + where + ' LIMIT 300');
-  if (rows.length) await ds.table(req, table).deleteRows(rows.map(function (r) { return String(r.ROWID); }));
+  if (rows.length) await withRetry(function () { return ds.table(req, table).deleteRows(rows.map(function (r) { return String(r.ROWID); })); });
 }
 
 async function uploadIdOf(req, channel, videoId) {
@@ -314,7 +314,7 @@ async function syncVideoDaily(req, channel, token, videoIds) {
           shares: Math.round(Number(row[5] || 0))
         };
       });
-      if (daily.length) await ds.table(req, 'video_daily').insertRows(daily);
+      if (daily.length) await withRetry(function () { return ds.table(req, 'video_daily').insertRows(daily); });
     } catch (e) { console.warn('[youtube] video daily failed for ' + vid + ': ' + e.message); }
   });
 }
@@ -383,7 +383,7 @@ async function syncComments(req, channel, token, videoIds) {
           });
         }
       }
-      if (rows.length) await ds.table(req, 'comments').insertRows(rows);
+      if (rows.length) await withRetry(function () { return ds.table(req, 'comments').insertRows(rows); });
     } catch (e) {
       console.warn('[youtube] comments failed for ' + vid + ': ' + e.message);
     }
@@ -407,7 +407,7 @@ async function syncRetention(req, channel, token, videoIds) {
         return { upload_id: upId, channel_id: String(channel.id), bucket: Number(x[0] || 0),
           watch_ratio: Number(x[1] || 0), relative_perf: Number(x[2] || 0) };
       });
-      if (rows.length) await ds.table(req, 'retention').insertRows(rows);
+      if (rows.length) await withRetry(function () { return ds.table(req, 'retention').insertRows(rows); });
     } catch (e) {
       console.warn('[youtube] retention failed for ' + vid + ': ' + e.message);
     }
@@ -440,7 +440,7 @@ async function syncVideoTraffic(req, channel, token) {
         views: Math.round(Number(row[2] || 0)), watch_time_seconds: Math.round(Number(row[3] || 0) * 60)
       });
     }
-    if (batch.length) await ds.table(req, 'video_breakdown').insertRows(batch);
+    if (batch.length) await withRetry(function () { return ds.table(req, 'video_breakdown').insertRows(batch); });
     if (rows.length < 50) break;
     startIndex += 50;
   }
@@ -496,7 +496,7 @@ async function syncYouTube(req, channel) {
   for (let i = 0; i < ids.length; i += 50) {
     const batch = ids.slice(i, i + 50);
     const v = await gfetch(`${API}/videos?part=snippet,statistics,contentDetails,status&id=${batch.join(',')}`, token);
-    await pool(v.items || [], 5, async function (vid) { await upsertVideo(req, channel, vid); });
+    for (const vid of (v.items || [])) await upsertVideo(req, channel, vid);
   }
 
   await syncYouTubeAnalytics(req, channel, token);

@@ -2,6 +2,21 @@
 // Small helpers over the Data Store tables — the "upsert" Postgres gave us.
 const ds = require('./ds');
 
+// Data Store can reject a write when several hit the same table at once — retry
+// briefly before giving up.
+async function withRetry(fn, tries) {
+  let last;
+  const n = tries || 3;
+  for (let i = 0; i < n; i++) {
+    try { return await fn(); }
+    catch (e) {
+      last = e;
+      await new Promise(function (r) { setTimeout(r, 250 * (i + 1)); });
+    }
+  }
+  throw last;
+}
+
 // One SELECT per channel instead of one per upload: external_id -> ROWID.
 const uploadIndex = new Map();
 
@@ -27,10 +42,10 @@ async function upsertUpload(req, channel, f) {
   const existing = idx.get(key);
   if (existing) {
     row.ROWID = existing;
-    return ds.table(req, 'uploads').updateRow(row);
+    return withRetry(function () { return ds.table(req, 'uploads').updateRow(row); });
   }
   row.created_at = ds.fmtDT(new Date());
-  const created = await ds.table(req, 'uploads').insertRow(row);
+  const created = await withRetry(function () { return ds.table(req, 'uploads').insertRow(row); });
   if (created && created.ROWID) idx.set(key, String(created.ROWID));
   return created;
 }
@@ -42,13 +57,14 @@ async function upsertDaily(req, channelId, day, f) {
   const row = Object.assign({ channel_id: String(channelId), day }, f);
   if (rows.length) {
     row.ROWID = String(rows[0].ROWID);
-    return ds.table(req, 'metrics_daily').updateRow(row);
+    return withRetry(function () { return ds.table(req, 'metrics_daily').updateRow(row); });
   }
-  return ds.table(req, 'metrics_daily').insertRow(row);
+  return withRetry(function () { return ds.table(req, 'metrics_daily').insertRow(row); });
 }
 
 function updateChannel(req, channelId, f) {
-  return ds.table(req, 'channels').updateRow(Object.assign({ ROWID: String(channelId) }, f));
+  const row = Object.assign({ ROWID: String(channelId) }, f);
+  return withRetry(function () { return ds.table(req, 'channels').updateRow(row); });
 }
 
-module.exports = { upsertUpload, upsertDaily, updateChannel, clearUploadIndex };
+module.exports = { upsertUpload, upsertDaily, updateChannel, clearUploadIndex, withRetry };
