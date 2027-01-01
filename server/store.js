@@ -23,10 +23,15 @@ const uploadIndex = new Map();
 async function loadUploadIndex(req, channel) {
   const key = String(channel.id);
   if (uploadIndex.has(key)) return uploadIndex.get(key);
-  const rows = await ds.select(req,
-    'SELECT ROWID, external_id FROM uploads WHERE channel_id = ' + channel.id + ' LIMIT 2000');
   const m = new Map();
-  for (const r of rows) m.set(String(r.external_id), String(r.ROWID));
+  // ZCQL caps LIMIT at 300 — page through with OFFSET for big channels
+  for (let offset = 0; offset < 3000; offset += 300) {
+    const rows = await ds.select(req,
+      'SELECT ROWID, external_id FROM uploads WHERE channel_id = ' + channel.id +
+      ' LIMIT 300 OFFSET ' + offset);
+    for (const r of rows) m.set(String(r.external_id), String(r.ROWID));
+    if (rows.length < 300) break;
+  }
   uploadIndex.set(key, m);
   return m;
 }
