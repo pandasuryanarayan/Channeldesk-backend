@@ -228,13 +228,33 @@ router.get('/auth/connect/facebook/callback', requireUser, async (req, res) => {
     }));
     if (!t.ok) return fail(res, 'Facebook token exchange failed: ' + (t.json.error && t.json.error.message));
 
+    const fbToken = t.json.access_token;
+    const pageMap = new Map();
+
     const pages = await getJson(
-      'https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token,followers_count,link&access_token=' +
-      encodeURIComponent(t.json.access_token));
+      'https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token,followers_count,link&limit=100&access_token=' +
+      encodeURIComponent(fbToken));
     if (!pages.ok) return fail(res, 'Facebook pages lookup failed: ' + (pages.json.error && pages.json.error.message));
+    for (const p of (pages.json.data || [])) if (p.access_token) pageMap.set(p.id, p);
+
+    // Pages that belong to a Business portfolio are often missing from /me/accounts
+    try {
+      const biz = await getJson(
+        'https://graph.facebook.com/v21.0/me/businesses?limit=50&fields=id,name,' +
+        'owned_pages{id,name,access_token,followers_count,link},client_pages{id,name,access_token,followers_count,link}' +
+        '&access_token=' + encodeURIComponent(fbToken));
+      if (biz.ok) {
+        for (const b of (biz.json.data || [])) {
+          for (const key of ['owned_pages', 'client_pages']) {
+            const arr = (b[key] && b[key].data) || [];
+            for (const p of arr) if (p && p.access_token) pageMap.set(p.id, p);
+          }
+        }
+      }
+    } catch (e) { /* business_management not granted — /me/accounts is all we get */ }
 
     let count = 0;
-    for (const p of (pages.json.data || [])) {
+    for (const p of pageMap.values()) {
       await upsertChannel(req, req.userId, {
         platform: 'facebook', platform_id: p.id, name: p.name,
         handle: p.link ? p.link.replace(/^https?:\/\//, '') : '',
@@ -242,7 +262,7 @@ router.get('/auth/connect/facebook/callback', requireUser, async (req, res) => {
       });
       count++;
     }
-    if (!count) return fail(res, 'No Facebook Page found for that account');
+    if (!count) return fail(res, 'No Facebook Page found — your account must administer a Page (or own it in a Business portfolio), and the Page permissions must be granted');
     kickSync(req, 'facebook');
     res.redirect(front() + '/connect.html?connected=facebook');
   } catch (e) {
