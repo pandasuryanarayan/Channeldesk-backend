@@ -64,6 +64,7 @@ function mapChannel(r) {
     channel_created_at: ds.parseDT(r.channel_created_at), total_views: num(r.total_views),
     video_count: num(r.video_count), keywords: r.keywords || null, default_language: r.default_language || null,
     topics: r.topics || null, trailer_video_id: r.trailer_video_id || null,
+    website: r.website || null, category: r.category || null, phone: r.phone || null, email: r.email || null,
     currency: r.currency || (r.platform === 'youtube' ? 'USD' : 'INR')
   };
 }
@@ -76,7 +77,7 @@ function mapUpload(r) {
     avg_view_duration_seconds: num(r.avg_view_duration_seconds), avg_view_percentage: num(r.avg_view_percentage),
     impressions: num(r.impressions), impressions_ctr: num(r.impressions_ctr),
     duration_seconds: num(r.duration_seconds), tags: r.tags || null, privacy_status: r.privacy_status || null,
-    category: r.category || null,
+    category: r.category || null, clicks: num(r.clicks), reactions: r.reactions || null,
     created_at: ds.parseDT(r.created_at)
   };
 }
@@ -322,6 +323,7 @@ router.get('/channels/:id', auth, async (req, res) => {
         views: sum('views'), watch_time_seconds: sum('watch_time_seconds'), revenue_cents: sum('revenue_cents'),
         likes: sum('likes'), comments: sum('comments'), shares: sum('shares'),
         subscribers_gained: sum('subscribers_gained'), subscribers_lost: sum('subscribers_lost'),
+        video_views: sum('video_views'), new_follows: sum('new_follows'),
         impressions: impSum,
         ctr: impSum ? Math.round((ctrWeighted / impSum) * 100) / 100 : 0,
         avg_view_percentage: viewsSum ? Math.round((pctWeighted / viewsSum) * 10) / 10 : 0,

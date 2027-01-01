@@ -24,10 +24,17 @@ async function syncFacebook(req, channel) {
   if (!token) throw new Error('Facebook channel ' + channel.id + ' has no access token');
   const pageId = channel.platform_id;
 
-  const page = await jget(`${G}/${pageId}?fields=id,name,followers_count,fan_count,link&access_token=${token}`);
+  const page = await jget(`${G}/${pageId}?fields=id,name,about,category,website,phone,emails,cover,picture,link,followers_count,fan_count&access_token=${token}`);
   await updateChannel(req, channel.id, {
     name: page.name, handle: page.link ? page.link.replace(/^https?:\/\//, '') : '',
-    followers: Number(page.followers_count || page.fan_count || 0)
+    followers: Number(page.followers_count || page.fan_count || 0),
+    description: page.about ? String(page.about).slice(0, 250) : null,
+    category: page.category || null,
+    website: page.website || null,
+    phone: page.phone || null,
+    email: (page.emails && page.emails[0]) || null,
+    banner: (page.cover && page.cover.source) || null,
+    avatar: (page.picture && page.picture.data && page.picture.data.url) || null
   });
 
   // Engagement counts (likes / comments) need pages_read_user_content; if the token
@@ -48,16 +55,22 @@ async function syncFacebook(req, channel) {
     let likes = p.likes && p.likes.summary ? p.likes.summary.total_count : 0;
     const comments = p.comments && p.comments.summary ? p.comments.summary.total_count : 0;
     const shares = p.shares ? p.shares.count : 0;
-    let views = 0;
+    let views = 0, clicks = 0, reactions = null;
 
     // per-post insights (newest 25 posts): media views + like reactions
     if (idx++ < 25) {
       try {
-        const pi = await jget(`${G}/${p.id}/insights?metric=post_media_view,post_reactions_like_total,post_video_views&access_token=${token}`);
+        const pi = await jget(`${G}/${p.id}/insights?metric=post_media_view,post_reactions_like_total,post_video_views,post_clicks,post_reactions_by_type_total&access_token=${token}`);
         const vals = {};
-        for (const m of (pi.data || [])) vals[m.name] = (m.values && m.values[0]) ? Number(m.values[0].value || 0) : 0;
-        views = Math.max(vals.post_media_view || 0, vals.post_video_views || 0);
-        if (!likes && vals.post_reactions_like_total) likes = vals.post_reactions_like_total;
+        for (const m of (pi.data || [])) vals[m.name] = (m.values && m.values[0]) ? m.values[0].value : 0;
+        views = Math.max(Number(vals.post_media_view || 0), Number(vals.post_video_views || 0));
+        if (!likes && vals.post_reactions_like_total) likes = Number(vals.post_reactions_like_total);
+        clicks = Number(vals.post_clicks || 0);
+        const rx = vals.post_reactions_by_type_total;
+        if (rx && typeof rx === 'object') {
+          reactions = Object.keys(rx).filter(function (k) { return Number(rx[k]) > 0; })
+            .map(function (k) { return k + ' ' + rx[k]; }).join(' · ').slice(0, 190) || null;
+        }
       } catch (e) { /* insights not available for this post */ }
     }
 
@@ -66,14 +79,39 @@ async function syncFacebook(req, channel) {
       title, description: p.message || null, format: 'post', status: 'published',
       publish_at: ds.fmtDT(p.created_time ? new Date(p.created_time) : null),
       video_url: p.permalink_url || null, external_id: p.id,
-      views, likes, comments, shares, source: 'api'
+      views, likes, comments, shares, clicks, reactions, source: 'api'
     });
+
+    // comment text on the newest 10 posts (needs pages_read_user_content)
+    if (idx <= 10) {
+      try {
+        const cm = await jget(`${G}/${p.id}/comments?fields=message,from,created_time,like_count&limit=25&access_token=${token}`);
+        const list = cm.data || [];
+        if (list.length) {
+          const up = await ds.select(req, "SELECT ROWID FROM uploads WHERE channel_id = " + channel.id + " AND external_id = '" + ds.esc(p.id) + "' LIMIT 1");
+          if (up.length) {
+            const upId = String(up[0].ROWID);
+            const old = await ds.select(req, 'SELECT ROWID FROM comments WHERE upload_id = ' + upId + ' LIMIT 300');
+            for (const r0 of old) await ds.table(req, 'comments').deleteRow(String(r0.ROWID));
+            for (const c of list) {
+              await ds.table(req, 'comments').insertRow({
+                upload_id: upId, channel_id: String(channel.id), comment_id: c.id,
+                author: ((c.from && c.from.name) || 'Facebook user').slice(0, 120),
+                text: String(c.message || '').slice(0, 250),
+                likes: Number(c.like_count || 0), is_reply: 'false',
+                published_at: ds.fmtDT(c.created_time ? new Date(c.created_time) : null)
+              });
+            }
+          }
+        }
+      } catch (e) { /* comment read not permitted or comments disabled */ }
+    }
   }
 
   // Page Insights — needs 100+ likes; a 400/403 here is expected on small Pages.
   try {
     const ins = await jget(
-      `${G}/${pageId}/insights?metric=page_media_view,page_views_total,page_post_engagements,page_follows` +
+      `${G}/${pageId}/insights?metric=page_media_view,page_views_total,page_post_engagements,page_follows,page_video_views,page_daily_follows` +
       `&period=day&access_token=${token}`);
     // every metric comes back as a series of days — store one row per day
     const byDay = {};
@@ -87,6 +125,8 @@ async function syncFacebook(req, channel) {
         else if (m.name === 'page_views_total') rec.profile_views = val;
         else if (m.name === 'page_post_engagements') rec.engagements = val;
         else if (m.name === 'page_follows') rec.followers = val;
+        else if (m.name === 'page_video_views') rec.video_views = val;
+        else if (m.name === 'page_daily_follows') rec.new_follows = val;
       }
     }
     for (const day of Object.keys(byDay)) await upsertDaily(req, channel.id, day, byDay[day]);
