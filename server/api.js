@@ -79,6 +79,7 @@ function mapUpload(r) {
     impressions: num(r.impressions), impressions_ctr: num(r.impressions_ctr),
     duration_seconds: num(r.duration_seconds), tags: r.tags || null, privacy_status: r.privacy_status || null,
     category: r.category || null, clicks: num(r.clicks), reactions: r.reactions || null,
+    reach: num(r.reach), total_interactions: num(r.total_interactions), skip_rate: num(r.skip_rate),
     created_at: ds.parseDT(r.created_at)
   };
 }
@@ -325,6 +326,8 @@ router.get('/channels/:id', auth, async (req, res) => {
         likes: sum('likes'), comments: sum('comments'), shares: sum('shares'),
         subscribers_gained: sum('subscribers_gained'), subscribers_lost: sum('subscribers_lost'),
         video_views: sum('video_views'), new_follows: sum('new_follows'),
+        total_interactions: sum('total_interactions'), saves: sum('saves'),
+        follows_gained: sum('follows_gained'), unfollows: sum('unfollows'), online_followers: sum('online_followers'),
         impressions: impSum,
         ctr: impSum ? Math.round((ctrWeighted / impSum) * 100) / 100 : 0,
         avg_view_percentage: viewsSum ? Math.round((pctWeighted / viewsSum) * 10) / 10 : 0,

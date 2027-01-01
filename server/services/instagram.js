@@ -25,11 +25,25 @@ function insightMap(payload) {
   const out = {};
   for (const m of (payload.data || [])) {
     let v = 0;
-    if (m.values && m.values[0]) v = m.values[0].value;                      // period=day series
-    else if (m.total_value && typeof m.total_value.value === 'number') v = m.total_value.value; // metric_type=total_value
+    if (m.values && m.values[0]) v = m.values[0].value;                                            // period=day series
+    else if (m.total_value && typeof m.total_value.value === 'number') v = m.total_value.value;    // metric_type=total_value
     out[m.name] = typeof v === 'number' ? v : 0;
   }
   return out;
+}
+
+async function replaceBreakdown(req, channel, kind, rows) {
+  const old = await ds.select(req,
+    'SELECT ROWID FROM metrics_breakdown WHERE channel_id = ' + channel.id +
+    " AND kind = '" + kind + "' LIMIT 300");
+  for (const r of old) await ds.table(req, 'metrics_breakdown').deleteRow(String(r.ROWID));
+  for (const row of rows) {
+    await ds.table(req, 'metrics_breakdown').insertRow({
+      channel_id: String(channel.id), kind, label: String(row.label).slice(0, 120),
+      views: Math.round(Number(row.value || 0)), watch_time_seconds: 0,
+      updated_at: ds.fmtDT(new Date())
+    });
+  }
 }
 
 async function syncInstagram(req, channel) {
@@ -52,16 +66,32 @@ async function syncInstagram(req, channel) {
     `${G}/${igId}/media?fields=id,caption,media_type,media_product_type,permalink,timestamp,` +
     `like_count,comments_count,thumbnail_url,media_url&limit=50&access_token=${token}`);
 
+  let idx = 0;
   for (const m of (media.data || [])) {
+    const isReel = (m.media_product_type || '').toUpperCase() === 'REELS';
+
     let ins = {};
     try {
-      ins = insightMap(await jget(`${G}/${m.id}/insights?metric=views,reach,saved,shares&access_token=${token}`));
+      ins = insightMap(await jget(
+        `${G}/${m.id}/insights?metric=views,reach,saved,shares,total_interactions,likes,comments&access_token=${token}`));
     } catch (e) {
       try {
-        ins = insightMap(await jget(`${G}/${m.id}/insights?metric=impressions,reach,saved,shares&access_token=${token}`));
+        ins = insightMap(await jget(`${G}/${m.id}/insights?metric=views,reach,saved,shares&access_token=${token}`));
       } catch (e2) { /* this media type has no insights */ }
     }
-    const isReel = (m.media_product_type || '').toUpperCase() === 'REELS';
+
+    // reels-only metrics: average watch time (ms), total view time (ms), skip rate
+    if (isReel) {
+      try {
+        const r = insightMap(await jget(
+          `${G}/${m.id}/insights?metric=ig_reels_avg_watch_time,ig_reels_video_view_total_time,reels_skip_rate` +
+          `&access_token=${token}`));
+        ins.avg_watch_ms = r.ig_reels_avg_watch_time || 0;
+        ins.total_time_ms = r.ig_reels_video_view_total_time || 0;
+        ins.skip_rate = r.reels_skip_rate || 0;
+      } catch (e) { /* no reel metrics for this media */ }
+    }
+
     const title = (m.caption || '').split('\n')[0].slice(0, 120) || 'Instagram ' + (isReel ? 'reel' : 'post');
     await upsertUpload(req, channel, {
       title, description: m.caption || null, format: isReel ? 'reel' : 'post', status: 'published',
@@ -70,30 +100,101 @@ async function syncInstagram(req, channel) {
       // Instagram CDN links are longer than the 255-char varchar column — keep the full
       // URL in the text column thumb_url.
       thumb_url: m.thumbnail_url || (m.media_type === 'IMAGE' ? m.media_url : null) || null,
-      views: Number(ins.views || ins.impressions || 0),
-      likes: Number(m.like_count || 0), comments: Number(m.comments_count || 0),
+      views: Number(ins.views || 0), reach: Number(ins.reach || 0),
       saves: Number(ins.saved || 0), shares: Number(ins.shares || 0),
+      total_interactions: Number(ins.total_interactions || 0),
+      likes: Number(ins.likes || m.like_count || 0),
+      comments: Number(ins.comments || m.comments_count || 0),
+      avg_view_duration_seconds: ins.avg_watch_ms ? Math.round(ins.avg_watch_ms / 1000) : 0,
+      watch_time_seconds: ins.total_time_ms ? Math.round(ins.total_time_ms / 1000) : 0,
+      skip_rate: Number(ins.skip_rate || 0),
       source: 'api'
     });
+
+    // comment text on the newest 10 posts
+    if (idx++ < 10) {
+      try {
+        const cm = await jget(`${G}/${m.id}/comments?fields=text,timestamp,username,like_count&limit=25&access_token=${token}`);
+        const list = cm.data || [];
+        if (list.length) {
+          const up = await ds.select(req,
+            "SELECT ROWID FROM uploads WHERE channel_id = " + channel.id +
+            " AND external_id = '" + ds.esc(m.id) + "' LIMIT 1");
+          if (up.length) {
+            const upId = String(up[0].ROWID);
+            const old = await ds.select(req, 'SELECT ROWID FROM comments WHERE upload_id = ' + upId + ' LIMIT 300');
+            for (const r0 of old) await ds.table(req, 'comments').deleteRow(String(r0.ROWID));
+            for (const c of list) {
+              await ds.table(req, 'comments').insertRow({
+                upload_id: upId, channel_id: String(channel.id), comment_id: c.id,
+                author: String(c.username || 'Instagram user').slice(0, 120),
+                text: String(c.text || '').slice(0, 250),
+                likes: Number(c.like_count || 0), is_reply: 'false',
+                published_at: ds.fmtDT(c.timestamp ? new Date(c.timestamp) : null)
+              });
+            }
+          }
+        }
+      } catch (e) { /* comments not readable for this media */ }
+    }
   }
 
-  // Account insights: Instagram only returns 30-day totals (metric_type=total_value),
+  // ---- account insights: Instagram returns 30-day totals (metric_type=total_value),
   // so keep one snapshot row per channel and replace it on every sync.
+  let snapshot = null;
   try {
     const since = Math.floor(Date.now() / 1000) - 30 * 86400;
     const until = Math.floor(Date.now() / 1000);
-    const acc = insightMap(await jget(
-      `${G}/${igId}/insights?metric=views,reach,profile_views,accounts_engaged&period=day&metric_type=total_value` +
-      `&since=${since}&until=${until}&access_token=${token}`));
+    let acc;
+    try {
+      acc = insightMap(await jget(
+        `${G}/${igId}/insights?metric=views,reach,profile_views,accounts_engaged,total_interactions,likes,comments,saves,shares,follows_and_unfollows` +
+        `&period=day&metric_type=total_value&since=${since}&until=${until}&access_token=${token}`));
+    } catch (e) {
+      acc = insightMap(await jget(
+        `${G}/${igId}/insights?metric=views,reach,profile_views,accounts_engaged` +
+        `&period=day&metric_type=total_value&since=${since}&until=${until}&access_token=${token}`));
+    }
+    snapshot = {
+      views: Number(acc.views || 0), reach: Number(acc.reach || 0),
+      profile_views: Number(acc.profile_views || 0), engagements: Number(acc.accounts_engaged || 0),
+      total_interactions: Number(acc.total_interactions || 0),
+      likes: Number(acc.likes || 0), comments: Number(acc.comments || 0),
+      saves: Number(acc.saves || 0), shares: Number(acc.shares || 0),
+      follows_gained: Number(acc.follows_and_unfollows || 0),
+      followers: Number(me.followers_count || 0)
+    };
+  } catch (e) {
+    console.warn('[instagram] account insights failed for channel ' + channel.id + ': ' + e.message);
+  }
+
+  // best hour for followers being online (24 hourly values)
+  try {
+    const o = await jget(`${G}/${igId}/insights?metric=online_followers&period=lifetime&access_token=${token}`);
+    const vals = (o.data && o.data[0] && o.data[0].values) || [];
+    const max = vals.reduce(function (a, v) { return Math.max(a, Number(v.value || 0)); }, 0);
+    if (snapshot) snapshot.online_followers = max;
+  } catch (e) { /* not available */ }
+
+  if (snapshot) {
     const old = await ds.select(req, 'SELECT ROWID FROM metrics_daily WHERE channel_id = ' + channel.id + ' LIMIT 300');
     for (const r0 of old) await ds.table(req, 'metrics_daily').deleteRow(String(r0.ROWID));
     const day = new Date().toISOString().slice(0, 10);
-    await upsertDaily(req, channel.id, day, {
-      views: Number(acc.views || 0), reach: Number(acc.reach || 0), profile_views: Number(acc.profile_views || 0),
-      engagements: Number(acc.accounts_engaged || 0), followers: Number(me.followers_count || 0)
-    });
-  } catch (e) {
-    console.warn('[instagram] account insights failed for channel ' + channel.id + ': ' + e.message);
+    await upsertDaily(req, channel.id, day, snapshot);
+  }
+
+  // ---- audience demographics (needs 100+ followers; empty otherwise)
+  const DEMO = [['ig_country', 'country'], ['ig_city', 'city'], ['ig_age', 'age'], ['ig_gender', 'gender']];
+  for (const [kind, dim] of DEMO) {
+    try {
+      const d = await jget(
+        `${G}/${igId}/insights?metric=follower_demographics&period=lifetime&metric_type=total_value` +
+        `&breakdown=${dim}&access_token=${token}`);
+      const tv = d.data && d.data[0] && d.data[0].total_value;
+      const res = (tv && tv.breakdowns && tv.breakdowns[0] && tv.breakdowns[0].results) || [];
+      const rows = res.map(function (x) { return { label: (x.dimension_values || []).join(' · '), value: x.value }; });
+      if (rows.length) await replaceBreakdown(req, channel, kind, rows);
+    } catch (e) { /* demographics need 100+ followers */ }
   }
 
   return { media: (media.data || []).length };
