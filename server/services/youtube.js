@@ -71,9 +71,14 @@ async function upsertVideo(req, channel, vid) {
     status,
     publish_at: ds.fmtDT(when ? new Date(when) : null),
     video_url: 'https://youtu.be/' + vid.id,
-    // YouTube's signed thumbnail links (i9.ytimg.com/...?sqp=…&rs=…) expire; this stable
-    // form always resolves for the video id.
-    thumbnail_url: 'https://i.ytimg.com/vi/' + vid.id + '/mqdefault.jpg',
+    // Public videos: the stable i.ytimg.com URL (never expires). Scheduled/private ones
+    // 404 there until they go live, so use the signed URL the API returns — the hourly
+    // sync refreshes it.
+    thumbnail_url: (vid.status && vid.status.privacyStatus === 'public')
+      ? 'https://i.ytimg.com/vi/' + vid.id + '/mqdefault.jpg'
+      : ((s.thumbnails && (s.thumbnails.medium || s.thumbnails.high || s.thumbnails.default) &&
+          (s.thumbnails.medium || s.thumbnails.high || s.thumbnails.default).url) ||
+         'https://i.ytimg.com/vi/' + vid.id + '/mqdefault.jpg'),
     external_id: vid.id,
     views: Number(st.viewCount || 0),
     likes: Number(st.likeCount || 0),
