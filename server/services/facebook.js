@@ -34,7 +34,8 @@ async function syncFacebook(req, channel) {
     phone: page.phone || null,
     email: (page.emails && page.emails[0]) || null,
     banner: (page.cover && page.cover.source) || null,
-    avatar: (page.picture && page.picture.data && page.picture.data.url) || null
+    // a stable URL that redirects to a fresh signed image (the CDN link expires)
+    avatar: 'https://graph.facebook.com/' + pageId + '/picture?type=normal'
   });
 
   // Engagement counts (likes / comments) need pages_read_user_content; if the token
