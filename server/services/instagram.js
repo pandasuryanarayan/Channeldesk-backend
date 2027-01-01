@@ -24,7 +24,9 @@ async function jget(url) {
 function insightMap(payload) {
   const out = {};
   for (const m of (payload.data || [])) {
-    const v = (m.values && m.values[0]) ? m.values[0].value : m.total_value;
+    let v = 0;
+    if (m.values && m.values[0]) v = m.values[0].value;                      // period=day series
+    else if (m.total_value && typeof m.total_value.value === 'number') v = m.total_value.value; // metric_type=total_value
     out[m.name] = typeof v === 'number' ? v : 0;
   }
   return out;
