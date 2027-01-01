@@ -15,7 +15,9 @@ async function pool(items, concurrency, worker) {
         try {
           results[idx] = await worker(list[idx], idx);
         } catch (e) {
-          console.warn('[pool] item ' + idx + ' failed: ' + (e && e.message));
+          let why;
+          try { why = (e && (e.message || e.error || e.code)) || JSON.stringify(e) || String(e); } catch (x) { why = String(e); }
+          console.warn('[pool] item ' + idx + ' failed: ' + why + (e && e.stack ? ' | ' + String(e.stack).split('\n').slice(0, 3).join(' ~ ') : ''));
         }
       }
     })());
