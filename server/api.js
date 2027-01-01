@@ -368,16 +368,19 @@ router.get('/uploads', auth, async (req, res) => {
       from: req.query.from || '', to: req.query.to || ''
     };
     const q = String(req.query.q || '').trim();
+    // paging: the list page asks for a page at a time (10, then 5 more…)
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 200, 1), 200);
+    const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
 
     // a query goes through the same search path (Catalyst Search, ranked)
     if (q) {
       const r0 = await searchUploads(req, req.userId, q, filters);
-      const hits = r0.docs.slice(0, 200).map(function (d) {
+      const hits = r0.docs.slice(offset, offset + limit).map(function (d) {
         const out = Object.assign({}, d);
         delete out._title; delete out._desc;
         return out;
       });
-      return res.json({ uploads: hits, total: hits.length, q: q });
+      return res.json({ uploads: hits, total: r0.docs.length, offset: offset, limit: limit, q: q });
     }
 
     // no query: the full list, paged out of the Data Store (300-row ZCQL cap)
@@ -397,7 +400,7 @@ router.get('/uploads', auth, async (req, res) => {
     if (filters.from) rows = rows.filter((u) => u.publish_at && String(u.publish_at).slice(0, 10) >= String(filters.from).slice(0, 10));
     if (filters.to) rows = rows.filter((u) => u.publish_at && String(u.publish_at).slice(0, 10) <= String(filters.to).slice(0, 10));
     rows.sort((a, b) => (b.publish_at || b.created_at || 0) - (a.publish_at || a.created_at || 0));
-    res.json({ uploads: rows.slice(0, 200), total: rows.length });
+    res.json({ uploads: rows.slice(offset, offset + limit), total: rows.length, offset: offset, limit: limit });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
