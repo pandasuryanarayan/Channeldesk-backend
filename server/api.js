@@ -146,9 +146,46 @@ router.get('/overview', auth, async (req, res) => {
 // ------------------------------------------------------------------ uploads
 // ---------------------------------------------------------------- search
 // Primary path: Catalyst CloudScale Search (full-text over the indexed
-// uploads.title column). Fallback: a small per-user in-memory index, used only
-// when the search service errors (e.g. while the index is still being built).
-const searchCache = new Map();
+// uploads.title + search_text columns). If it fails, the fallback index is kept
+// in Catalyst Cache for 60s; a failure starts a 5-minute cooldown during which
+// CloudScale is skipped entirely.
+const SEARCH_TIMEOUT_MS = 3000;
+const SEARCH_DEGRADED_MS = 5 * 60 * 1000;
+const SEARCH_CACHE_TTL_MS = 60 * 1000;
+const SEARCH_CACHE_MAX = 500 * 1024;
+let searchDegradedUntil = 0;
+
+function withTimeout(promise, ms) {
+  return new Promise(function (resolve, reject) {
+    const t = setTimeout(function () { reject(new Error('CloudScale Search timed out after ' + ms + 'ms')); }, ms);
+    promise.then(function (v) { clearTimeout(t); resolve(v); },
+                 function (e) { clearTimeout(t); reject(e); });
+  });
+}
+
+async function readFallbackIndex(req, uid) {
+  try {
+    const raw = await ds.cache(req).getValue('search:index:' + uid);
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    if (obj && obj.at && Array.isArray(obj.docs) && Date.now() - obj.at < SEARCH_CACHE_TTL_MS) return obj.docs;
+  } catch (e) { /* cache miss or error */ }
+  return null;
+}
+
+async function writeFallbackIndex(req, uid, docs) {
+  try {
+    const payload = JSON.stringify({ at: Date.now(), docs: docs });
+    if (payload.length > SEARCH_CACHE_MAX) return;   // too big for the cache — skip
+    // the Cache API expires in hours; the 60s freshness is enforced on read
+    await ds.cache(req).put('search:index:' + uid, payload, 1);
+  } catch (e) { console.warn('[search] cache write failed: ' + e.message); }
+}
+
+async function markSearchDegraded(req) {
+  searchDegradedUntil = Date.now() + SEARCH_DEGRADED_MS;
+  try { await ds.cache(req).put('search:degraded', String(searchDegradedUntil), 1); } catch (e) { /* best effort */ }
+}
 
 function tokenize(q) {
   return String(q || '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6);
@@ -199,11 +236,8 @@ async function catalystSearch(req, terms) {
   return (res && res.uploads) || [];
 }
 
-// Fallback index: every upload of the user, paged out of the Data Store, cached 30s.
-async function loadSearchDocs(req, uid) {
-  const hit = searchCache.get(String(uid));
-  if (hit && Date.now() - hit.at < 30000) return hit.docs;
-
+// Fallback index: every upload of the user, paged out of the Data Store.
+async function buildSearchDocs(req, uid) {
   const chById = await channelsById(req, uid);
   const docs = [];
   for (let off = 0; off < 5000; off += 300) {
@@ -214,7 +248,6 @@ async function loadSearchDocs(req, uid) {
     for (const r of page) docs.push(toDoc(r, chById));
     if (page.length < 300) break;
   }
-  searchCache.set(String(uid), { at: Date.now(), docs: docs });
   return docs;
 }
 
@@ -256,33 +289,38 @@ async function searchUploads(req, uid, q, filters) {
   const terms = tokenize(q);
   if (!terms.length) return { docs: [], source: 'none' };
 
-  let rows = null;
-  let source = 'catalyst';
-  try {
-    const hits = await catalystSearch(req, terms);
-    // CloudScale Search answers with the indexed columns; when the rest is not
-    // included, load the full rows by ROWID.
-    if (hits.length && hits[0].channel_id === undefined) {
-      const ids = hits.map(function (h) { return String(h.ROWID || h.id || ''); }).filter(Boolean);
-      rows = ids.length ? await rowsByIds(req, ids) : [];
-    } else {
-      rows = hits;
+  // After a failure, skip CloudScale for the cooldown window.
+  const degraded = Date.now() < searchDegradedUntil;
+
+  if (!degraded) {
+    try {
+      const hits = await withTimeout(catalystSearch(req, terms), SEARCH_TIMEOUT_MS);
+      // CloudScale Search answers with the indexed columns; when the rest is not
+      // included, load the full rows by ROWID.
+      let rows = hits;
+      if (hits.length && hits[0].channel_id === undefined) {
+        const ids = hits.map(function (h) { return String(h.ROWID || h.id || ''); }).filter(Boolean);
+        rows = ids.length ? await rowsByIds(req, ids) : [];
+      }
+      const chById = await channelsById(req, uid);
+      const docs = rows
+        .filter(function (r) { return String(r.user_id) === String(uid); })   // search spans the project
+        .map(function (r) { return toDoc(r, chById); });
+      return { docs: runSearch(docs, q, filters), source: 'catalyst' };
+    } catch (e) {
+      console.warn('[search] CloudScale Search failed (' + e.message + ') — falling back to the Catalyst Cache index for ' +
+        Math.round(SEARCH_DEGRADED_MS / 60000) + ' min');
+      await markSearchDegraded(req);
     }
-  } catch (e) {
-    console.warn('[search] CloudScale Search failed, using the local index: ' + e.message);
-    source = 'local';
   }
 
-  if (rows === null) {
-    const docs = await loadSearchDocs(req, uid);
-    return { docs: runSearch(docs, q, filters), source: 'local' };
+  // Fallback: the index snapshot in Catalyst Cache, else rebuild it from the Data Store.
+  let docs = await readFallbackIndex(req, uid);
+  if (!docs) {
+    docs = await buildSearchDocs(req, uid);
+    await writeFallbackIndex(req, uid, docs);
   }
-
-  const chById = await channelsById(req, uid);
-  const docs = rows
-    .filter(function (r) { return String(r.user_id) === String(uid); })   // search spans the project
-    .map(function (r) { return toDoc(r, chById); });
-  return { docs: runSearch(docs, q, filters), source: source };
+  return { docs: runSearch(docs, q, filters), source: 'cache' };
 }
 
 // /api/search is also callable with the cron secret for diagnostics
@@ -305,6 +343,8 @@ router.get('/search', async (req, res) => {
     if (!uid) return res.json({ q: '', total: 0, uploads: [] });
 
     const q = String(req.query.q || '').trim();
+    // diagnostics: ?force=cache exercises the Catalyst Cache fallback path
+    if (req.query.force === 'cache') searchDegradedUntil = Date.now() + 1500;
     const t0 = Date.now();
     const r = await searchUploads(req, uid, q, {
       platform: req.query.platform || '', status: req.query.status || '', channel: req.query.channel || '',
