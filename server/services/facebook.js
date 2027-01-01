@@ -43,35 +43,53 @@ async function syncFacebook(req, channel) {
       `${G}/${pageId}/posts?fields=id,message,created_time,permalink_url,shares&limit=50&access_token=${token}`);
   }
 
+  let idx = 0;
   for (const p of (posts.data || [])) {
-    const likes = p.likes && p.likes.summary ? p.likes.summary.total_count : 0;
+    let likes = p.likes && p.likes.summary ? p.likes.summary.total_count : 0;
     const comments = p.comments && p.comments.summary ? p.comments.summary.total_count : 0;
     const shares = p.shares ? p.shares.count : 0;
+    let views = 0;
+
+    // per-post insights (newest 25 posts): media views + like reactions
+    if (idx++ < 25) {
+      try {
+        const pi = await jget(`${G}/${p.id}/insights?metric=post_media_view,post_reactions_like_total,post_video_views&access_token=${token}`);
+        const vals = {};
+        for (const m of (pi.data || [])) vals[m.name] = (m.values && m.values[0]) ? Number(m.values[0].value || 0) : 0;
+        views = Math.max(vals.post_media_view || 0, vals.post_video_views || 0);
+        if (!likes && vals.post_reactions_like_total) likes = vals.post_reactions_like_total;
+      } catch (e) { /* insights not available for this post */ }
+    }
+
     const title = (p.message || '').split('\n')[0].slice(0, 120) || 'Facebook post';
     await upsertUpload(req, channel, {
       title, description: p.message || null, format: 'post', status: 'published',
       publish_at: ds.fmtDT(p.created_time ? new Date(p.created_time) : null),
       video_url: p.permalink_url || null, external_id: p.id,
-      likes, comments, shares, source: 'api'
+      views, likes, comments, shares, source: 'api'
     });
   }
 
   // Page Insights — needs 100+ likes; a 400/403 here is expected on small Pages.
   try {
     const ins = await jget(
-      `${G}/${pageId}/insights?metric=page_post_engagements,page_views_total,page_follows,page_total_actions` +
+      `${G}/${pageId}/insights?metric=page_media_view,page_views_total,page_post_engagements,page_follows` +
       `&period=day&access_token=${token}`);
-    const day = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
-    const vals = {};
+    // every metric comes back as a series of days — store one row per day
+    const byDay = {};
     for (const m of (ins.data || [])) {
-      const v = (m.values && m.values[0]) ? m.values[0].value : 0;
-      vals[m.name] = Number(v || 0);
+      for (const v of (m.values || [])) {
+        const day = String(v.end_time || '').slice(0, 10);
+        if (!day) continue;
+        const rec = byDay[day] || (byDay[day] = {});
+        const val = typeof v.value === 'number' ? v.value : 0;
+        if (m.name === 'page_media_view') rec.views = val;
+        else if (m.name === 'page_views_total') rec.profile_views = val;
+        else if (m.name === 'page_post_engagements') rec.engagements = val;
+        else if (m.name === 'page_follows') rec.followers = val;
+      }
     }
-    await upsertDaily(req, channel.id, day, {
-      engagements: vals.page_post_engagements || 0,
-      profile_views: vals.page_views_total || 0,
-      followers: vals.page_follows || 0
-    });
+    for (const day of Object.keys(byDay)) await upsertDaily(req, channel.id, day, byDay[day]);
   } catch (e) {
     console.warn('[facebook] insights failed for channel ' + channel.id + ': ' + e.message);
   }
