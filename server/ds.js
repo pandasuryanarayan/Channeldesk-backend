@@ -28,6 +28,11 @@ function table(req, name) {
   return app(req).datastore().table(name);
 }
 
+// Catalyst CloudScale Search (full-text over the indexed columns).
+function search(req) {
+  return app(req).search();
+}
+
 // Data Store datetimes are in the project timezone (IST) as "2026-12-31 18:10:28:320".
 function parseDT(v) {
   if (!v) return null;
@@ -53,4 +58,4 @@ function istKey(d) {
   return new Date(new Date(d).getTime() + IST_MS).toISOString().slice(0, 10);
 }
 
-module.exports = { select, table, esc, parseDT, fmtDT, istKey, IST_MS };
+module.exports = { select, table, search, esc, parseDT, fmtDT, istKey, IST_MS };

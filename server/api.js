@@ -145,38 +145,73 @@ router.get('/overview', auth, async (req, res) => {
 
 // ------------------------------------------------------------------ uploads
 // ---------------------------------------------------------------- search
-// A per-user, in-memory search index over every upload (paged out of the Data
-// Store — ZCQL caps LIMIT at 300), cached for 30s. Searching is then pure JS and
-// stays instant with thousands of videos.
+// Primary path: Catalyst CloudScale Search (full-text over the indexed
+// uploads.title column). Fallback: a small per-user in-memory index, used only
+// when the search service errors (e.g. while the index is still being built).
 const searchCache = new Map();
 
+function tokenize(q) {
+  return String(q || '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6);
+}
+
+function toDoc(r, chById) {
+  const c = chById.get(String(r.channel_id));
+  const title = String(r.title || '');
+  const description = String(r.description || '');
+  return {
+    id: String(r.ROWID), title: title, description: description,
+    format: r.format || null, status: r.status || null,
+    publish_at: r.publish_at || null, views: num(r.views), likes: num(r.likes), comments: num(r.comments),
+    duration_seconds: num(r.duration_seconds),
+    channel_id: String(r.channel_id || ''), channel: c ? c.name : null, platform: c ? c.platform : null,
+    thumbnail_url: r.thumb_url || r.thumbnail_url || null,
+    _title: title.toLowerCase(), _desc: description.toLowerCase()
+  };
+}
+
+async function channelsById(req, uid) {
+  const rows = await ds.select(req, 'SELECT ROWID, name, platform FROM channels WHERE user_id = ' + uid + ' LIMIT 200');
+  return new Map(rows.map(function (c) { return [String(c.ROWID), c]; }));
+}
+
+// Full rows for a set of ROWIDs (OR chain, 100 per query — ZCQL has no IN here).
+async function rowsByIds(req, ids) {
+  const out = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    const chunk = ids.slice(i, i + 100);
+    const where = chunk.map(function (id) { return "ROWID = '" + ds.esc(id) + "'"; }).join(' OR ');
+    const rows = await ds.select(req, 'SELECT * FROM uploads WHERE ' + where + ' LIMIT 300');
+    for (const r of rows) out.push(r);
+  }
+  return out;
+}
+
+// Catalyst CloudScale Search — keywords are comma separated and match any word,
+// so the caller still applies the AND semantics + ranking.
+async function catalystSearch(req, terms) {
+  const res = await ds.search(req).executeSearchQuery({
+    search: terms.join(','),
+    search_table_columns: { uploads: ['title'] },
+    select_table_columns: { uploads: ['ROWID', 'title', 'description', 'format', 'status', 'publish_at',
+      'views', 'likes', 'comments', 'duration_seconds', 'channel_id', 'thumbnail_url', 'thumb_url', 'user_id'] },
+    start: 0, end: 200
+  });
+  return (res && res.uploads) || [];
+}
+
+// Fallback index: every upload of the user, paged out of the Data Store, cached 30s.
 async function loadSearchDocs(req, uid) {
   const hit = searchCache.get(String(uid));
   if (hit && Date.now() - hit.at < 30000) return hit.docs;
 
-  const chRows = await ds.select(req, 'SELECT ROWID, name, platform FROM channels WHERE user_id = ' + uid + ' LIMIT 200');
-  const chById = new Map(chRows.map(function (c) { return [String(c.ROWID), c]; }));
-
+  const chById = await channelsById(req, uid);
   const docs = [];
   for (let off = 0; off < 5000; off += 300) {
     const page = await ds.select(req,
       'SELECT ROWID, title, description, format, status, publish_at, views, likes, comments, duration_seconds,' +
       ' channel_id, thumbnail_url, thumb_url FROM uploads WHERE user_id = ' + uid +
       ' LIMIT 300 OFFSET ' + off);
-    for (const r of page) {
-      const c = chById.get(String(r.channel_id));
-      const title = String(r.title || '');
-      const description = String(r.description || '');
-      docs.push({
-        id: String(r.ROWID), title: title, description: description,
-        format: r.format || null, status: r.status || null,
-        publish_at: r.publish_at || null, views: num(r.views), likes: num(r.likes), comments: num(r.comments),
-        duration_seconds: num(r.duration_seconds),
-        channel_id: String(r.channel_id || ''), channel: c ? c.name : null, platform: c ? c.platform : null,
-        thumbnail_url: r.thumb_url || r.thumbnail_url || null,
-        _title: title.toLowerCase(), _desc: description.toLowerCase()
-      });
-    }
+    for (const r of page) docs.push(toDoc(r, chById));
     if (page.length < 300) break;
   }
   searchCache.set(String(uid), { at: Date.now(), docs: docs });
@@ -197,7 +232,7 @@ function searchScore(doc, terms) {
 }
 
 function runSearch(docs, q, filters) {
-  const terms = String(q || '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6);
+  const terms = tokenize(q);
   if (!terms.length) return [];
   const from = filters.from ? String(filters.from).slice(0, 10) : '';
   const to = filters.to ? String(filters.to).slice(0, 10) : '';
@@ -216,17 +251,68 @@ function runSearch(docs, q, filters) {
   return hits.map(function (h) { return h.d; });
 }
 
-router.get('/search', auth, async (req, res) => {
+// Search one user's uploads. Returns the ranked docs plus where they came from.
+async function searchUploads(req, uid, q, filters) {
+  const terms = tokenize(q);
+  if (!terms.length) return { docs: [], source: 'none' };
+
+  let rows = null;
+  let source = 'catalyst';
   try {
+    const hits = await catalystSearch(req, terms);
+    // CloudScale Search answers with the indexed columns; when the rest is not
+    // included, load the full rows by ROWID.
+    if (hits.length && hits[0].channel_id === undefined) {
+      const ids = hits.map(function (h) { return String(h.ROWID || h.id || ''); }).filter(Boolean);
+      rows = ids.length ? await rowsByIds(req, ids) : [];
+    } else {
+      rows = hits;
+    }
+  } catch (e) {
+    console.warn('[search] CloudScale Search failed, using the local index: ' + e.message);
+    source = 'local';
+  }
+
+  if (rows === null) {
+    const docs = await loadSearchDocs(req, uid);
+    return { docs: runSearch(docs, q, filters), source: 'local' };
+  }
+
+  const chById = await channelsById(req, uid);
+  const docs = rows
+    .filter(function (r) { return String(r.user_id) === String(uid); })   // search spans the project
+    .map(function (r) { return toDoc(r, chById); });
+  return { docs: runSearch(docs, q, filters), source: source };
+}
+
+// /api/search is also callable with the cron secret for diagnostics
+// (?key=CRON_SECRET) — otherwise it needs the signed-in session.
+router.get('/search', async (req, res) => {
+  try {
+    const cronKey = req.headers['x-cron-secret'] || req.query.key;
+    let uid = null;
+    if (cronKey && process.env.CRON_SECRET && cronKey === process.env.CRON_SECRET) {
+      uid = req.query.user_id ? String(req.query.user_id) : null;
+      if (!uid) {
+        const u = await ds.select(req, 'SELECT ROWID FROM users LIMIT 1');
+        uid = u[0] ? String(u[0].ROWID) : null;
+      }
+    } else {
+      const s = readSession(req);
+      if (!s) return res.status(401).json({ error: 'Not signed in' });
+      uid = s.uid;
+    }
+    if (!uid) return res.json({ q: '', total: 0, uploads: [] });
+
     const q = String(req.query.q || '').trim();
-    const docs = await loadSearchDocs(req, req.userId);
-    const all = runSearch(docs, q, {
+    const t0 = Date.now();
+    const r = await searchUploads(req, uid, q, {
       platform: req.query.platform || '', status: req.query.status || '', channel: req.query.channel || '',
       from: req.query.from || '', to: req.query.to || ''
     });
     res.json({
-      q: q, total: all.length,
-      uploads: all.slice(0, 50).map(function (d) {
+      q: q, total: r.docs.length, source: r.source, ms: Date.now() - t0,
+      uploads: r.docs.slice(0, 50).map(function (d) {
         const out = Object.assign({}, d);
         delete out._title; delete out._desc;
         return out;
@@ -243,10 +329,10 @@ router.get('/uploads', auth, async (req, res) => {
     };
     const q = String(req.query.q || '').trim();
 
-    // a query goes through the search index (instant, ranks by relevance)
+    // a query goes through the same search path (Catalyst Search, ranked)
     if (q) {
-      const docs = await loadSearchDocs(req, req.userId);
-      const hits = runSearch(docs, q, filters).slice(0, 200).map(function (d) {
+      const r0 = await searchUploads(req, req.userId, q, filters);
+      const hits = r0.docs.slice(0, 200).map(function (d) {
         const out = Object.assign({}, d);
         delete out._title; delete out._desc;
         return out;
