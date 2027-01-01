@@ -70,8 +70,9 @@ async function upsertVideo(req, channel, vid) {
     status,
     publish_at: ds.fmtDT(when ? new Date(when) : null),
     video_url: 'https://youtu.be/' + vid.id,
-    thumbnail_url: (s.thumbnails && (s.thumbnails.medium || s.thumbnails.default) &&
-      (s.thumbnails.medium || s.thumbnails.default).url) || null,
+    // YouTube's signed thumbnail links (i9.ytimg.com/...?sqp=…&rs=…) expire; this stable
+    // form always resolves for the video id.
+    thumbnail_url: 'https://i.ytimg.com/vi/' + vid.id + '/mqdefault.jpg',
     external_id: vid.id,
     views: Number(st.viewCount || 0),
     likes: Number(st.likeCount || 0),

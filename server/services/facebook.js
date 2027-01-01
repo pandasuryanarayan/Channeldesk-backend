@@ -43,12 +43,12 @@ async function syncFacebook(req, channel) {
   let posts;
   try {
     posts = await jget(
-      `${G}/${pageId}/posts?fields=id,message,created_time,permalink_url,shares,` +
+      `${G}/${pageId}/posts?fields=id,message,created_time,permalink_url,full_picture,shares,` +
       `likes.summary(true).limit(0),comments.summary(true).limit(0)&limit=50&access_token=${token}`);
   } catch (e) {
     console.warn('[facebook] engagement fields unavailable for channel ' + channel.id + ': ' + e.message.slice(0, 120));
     posts = await jget(
-      `${G}/${pageId}/posts?fields=id,message,created_time,permalink_url,shares&limit=50&access_token=${token}`);
+      `${G}/${pageId}/posts?fields=id,message,created_time,permalink_url,full_picture,shares&limit=50&access_token=${token}`);
   }
 
   let idx = 0;
@@ -80,6 +80,7 @@ async function syncFacebook(req, channel) {
       title, description: p.message || null, format: 'post', status: 'published',
       publish_at: ds.fmtDT(p.created_time ? new Date(p.created_time) : null),
       video_url: p.permalink_url || null, external_id: p.id,
+      thumb_url: p.full_picture || null,
       views, likes, comments, shares, clicks, reactions, source: 'api'
     });
 
