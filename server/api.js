@@ -507,19 +507,27 @@ router.post('/refresh', auth, async (req, res) => {
 });
 
 // ------------------------------------------------------------------ sync trigger (external cron)
-router.post('/sync', async (req, res) => {
-  const key = req.headers['x-cron-secret'];
+// Catalyst Cron (Job Scheduling) calls this with the CRON_SECRET header. It only
+// enqueues jobs — the worker in jobs.js does the work — so it answers at once.
+router.all('/sync', async (req, res) => {
+  const key = req.headers['x-cron-secret'] || req.query.key;
   if (!process.env.CRON_SECRET || key !== process.env.CRON_SECRET) {
     return res.status(401).json({ error: 'Bad cron secret' });
   }
   try {
-    let uid = req.query.user_id ? String(req.query.user_id) : null;
-    if (!uid) {
-      const first = await ds.select(req, 'SELECT ROWID FROM users LIMIT 1');
-      uid = first[0] ? String(first[0].ROWID) : null;
+    jobs.setContext(req);
+    const uid = req.query.user_id ? String(req.query.user_id) : null;
+    const users = uid
+      ? await ds.select(req, 'SELECT ROWID FROM users WHERE ROWID = ' + uid + ' LIMIT 1')
+      : await ds.select(req, 'SELECT ROWID FROM users LIMIT 200');
+    let queued = 0;
+    for (const u of users) {
+      const chRows = await ds.select(req, 'SELECT ROWID FROM channels WHERE user_id = ' + u.ROWID + ' LIMIT 50');
+      for (const c of chRows) {
+        try { await jobs.enqueue(String(u.ROWID), String(c.ROWID)); queued++; } catch (e) { /* skip */ }
+      }
     }
-    if (!uid) return res.json({ results: [] });
-    res.json({ results: await syncUser(req, uid) });
+    res.json({ ok: true, queued: queued, users: users.length });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
