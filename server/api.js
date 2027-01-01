@@ -191,7 +191,7 @@ async function rowsByIds(req, ids) {
 async function catalystSearch(req, terms) {
   const res = await ds.search(req).executeSearchQuery({
     search: terms.join(','),
-    search_table_columns: { uploads: ['title'] },
+    search_table_columns: { uploads: ['title', 'search_text'] },
     select_table_columns: { uploads: ['ROWID', 'title', 'description', 'format', 'status', 'publish_at',
       'views', 'likes', 'comments', 'duration_seconds', 'channel_id', 'thumbnail_url', 'thumb_url', 'user_id'] },
     start: 0, end: 200

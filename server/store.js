@@ -44,6 +44,11 @@ async function upsertUpload(req, channel, f) {
   const row = Object.assign(
     { user_id: String(channel.user_id), channel_id: String(channel.id) },
     f, { updated_at: ds.fmtDT(new Date()) });
+  // Indexed copy of the searchable text: title + the start of the description.
+  // (Catalyst Search cannot index a `text` column, so this varchar carries it.)
+  if (row.title !== undefined || row.description !== undefined) {
+    row.search_text = ((row.title || '') + ' ' + (row.description || '')).replace(/\s+/g, ' ').trim().slice(0, 250);
+  }
   const existing = idx.get(key);
   if (existing) {
     row.ROWID = existing;
