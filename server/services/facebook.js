@@ -54,6 +54,21 @@ async function syncFacebook(req, channel, onQuick) {
 
   const list = posts.data || [];
 
+  // The /posts list omits full_picture for some posts (videos, photo posts), so
+  // fetch the missing ones individually — otherwise they show no image.
+  const missingPic = list.filter(function (p) { return !p.full_picture; }).slice(0, 30);
+  if (missingPic.length) {
+    await pool(missingPic, 4, async function (p) {
+      try {
+        const d = await jget(`${G}/${p.id}?fields=full_picture,attachments{media,type,url}&access_token=${token}`);
+        if (d.full_picture) { p.full_picture = d.full_picture; return; }
+        const att = d.attachments && d.attachments.data && d.attachments.data[0];
+        const src = att && att.media && att.media.image && att.media.image.src;
+        if (src) p.full_picture = src;
+      } catch (e) { /* no picture for this post */ }
+    });
+  }
+
   // per-post insights for the newest 25 posts — fetched in parallel (bounded)
   const extra = await pool(list.slice(0, 25), 5, async function (p) {
     const out = { views: 0, clicks: 0, reactions: null, likeTotal: 0 };
