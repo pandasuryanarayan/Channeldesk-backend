@@ -43,7 +43,7 @@ async function syncInstagram(req, channel) {
 
   await updateChannel(req, channel.id, {
     name: me.name || me.username, handle: '@' + me.username,
-    followers: Number(me.followers_count || 0), avatar: me.profile_picture_url || null,
+    followers: Number(me.followers_count || 0), avatar_url: me.profile_picture_url || null,
     description: me.biography || null, website: me.website || null,
     video_count: Number(me.media_count || 0)
   });

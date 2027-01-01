@@ -58,7 +58,7 @@ function daysFromNow(days) { return new Date(Date.now() + days * 86400000); }
 function mapChannel(r) {
   return {
     id: r.ROWID, platform: r.platform, platform_id: r.platform_id, name: r.name, handle: r.handle,
-    avatar: r.avatar, followers: num(r.followers), connected_at: ds.parseDT(r.connected_at),
+    avatar: r.avatar_url || r.avatar, followers: num(r.followers), connected_at: ds.parseDT(r.connected_at),
     last_synced_at: ds.parseDT(r.last_synced_at),
     description: r.description || null, banner: r.banner || null, country: r.country || null,
     channel_created_at: ds.parseDT(r.channel_created_at), total_views: num(r.total_views),

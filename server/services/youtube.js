@@ -450,7 +450,7 @@ async function syncYouTube(req, channel) {
     name: item.snippet.title,
     handle: item.snippet.customUrl || '',
     followers: Number(item.statistics.subscriberCount || 0),
-    avatar: (item.snippet.thumbnails && (item.snippet.thumbnails.medium || item.snippet.thumbnails.default) &&
+    avatar_url: (item.snippet.thumbnails && (item.snippet.thumbnails.medium || item.snippet.thumbnails.default) &&
       (item.snippet.thumbnails.medium || item.snippet.thumbnails.default).url) || null,
     description: (item.snippet.description || '').slice(0, 250) || null,
     banner: (branding.image && branding.image.bannerExternalUrl) || null,

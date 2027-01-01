@@ -340,7 +340,7 @@ router.get('/auth/connect/instagram/callback', requireUser, async (req, res) => 
       await upsertChannel(req, req.userId, {
         platform: 'instagram', platform_id: ig.id,
         name: ig.name || ig.username, handle: '@' + ig.username,
-        avatar: ig.profile_picture_url || null, followers: Number(ig.followers_count || 0),
+        avatar_url: ig.profile_picture_url || null, followers: Number(ig.followers_count || 0),
         description: ig.biography || null, website: ig.website || null,
         access_token: encrypt(token)
       });
