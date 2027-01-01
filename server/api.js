@@ -144,19 +144,125 @@ router.get('/overview', auth, async (req, res) => {
 });
 
 // ------------------------------------------------------------------ uploads
+// ---------------------------------------------------------------- search
+// A per-user, in-memory search index over every upload (paged out of the Data
+// Store — ZCQL caps LIMIT at 300), cached for 30s. Searching is then pure JS and
+// stays instant with thousands of videos.
+const searchCache = new Map();
+
+async function loadSearchDocs(req, uid) {
+  const hit = searchCache.get(String(uid));
+  if (hit && Date.now() - hit.at < 30000) return hit.docs;
+
+  const chRows = await ds.select(req, 'SELECT ROWID, name, platform FROM channels WHERE user_id = ' + uid + ' LIMIT 200');
+  const chById = new Map(chRows.map(function (c) { return [String(c.ROWID), c]; }));
+
+  const docs = [];
+  for (let off = 0; off < 5000; off += 300) {
+    const page = await ds.select(req,
+      'SELECT ROWID, title, description, format, status, publish_at, views, likes, comments, duration_seconds,' +
+      ' channel_id, thumbnail_url, thumb_url FROM uploads WHERE user_id = ' + uid +
+      ' LIMIT 300 OFFSET ' + off);
+    for (const r of page) {
+      const c = chById.get(String(r.channel_id));
+      const title = String(r.title || '');
+      const description = String(r.description || '');
+      docs.push({
+        id: String(r.ROWID), title: title, description: description,
+        format: r.format || null, status: r.status || null,
+        publish_at: r.publish_at || null, views: num(r.views), likes: num(r.likes), comments: num(r.comments),
+        duration_seconds: num(r.duration_seconds),
+        channel_id: String(r.channel_id || ''), channel: c ? c.name : null, platform: c ? c.platform : null,
+        thumbnail_url: r.thumb_url || r.thumbnail_url || null,
+        _title: title.toLowerCase(), _desc: description.toLowerCase()
+      });
+    }
+    if (page.length < 300) break;
+  }
+  searchCache.set(String(uid), { at: Date.now(), docs: docs });
+  return docs;
+}
+
+function searchScore(doc, terms) {
+  let score = 0;
+  for (const t of terms) {
+    const i = doc._title.indexOf(t);
+    if (i === 0) score += 120;              // title starts with the word
+    else if (i > 0) score += 70;            // title contains it
+    else if (doc._desc.indexOf(t) >= 0) score += 25;
+    else if (doc.channel && String(doc.channel).toLowerCase().indexOf(t) >= 0) score += 15;
+    else return 0;                           // every word must match somewhere
+  }
+  return score;
+}
+
+function runSearch(docs, q, filters) {
+  const terms = String(q || '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6);
+  if (!terms.length) return [];
+  const hits = [];
+  for (const d of docs) {
+    if (filters.platform && d.platform !== filters.platform) continue;
+    if (filters.status && d.status !== filters.status) continue;
+    if (filters.channel && d.channel_id !== String(filters.channel)) continue;
+    const s = searchScore(d, terms);
+    if (s > 0) hits.push({ d: d, s: s });
+  }
+  hits.sort(function (a, b) { return (b.s - a.s) || (b.d.views - a.d.views); });
+  return hits.map(function (h) { return h.d; });
+}
+
+router.get('/search', auth, async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim();
+    const docs = await loadSearchDocs(req, req.userId);
+    const all = runSearch(docs, q, {
+      platform: req.query.platform || '', status: req.query.status || '', channel: req.query.channel || ''
+    });
+    res.json({
+      q: q, total: all.length,
+      uploads: all.slice(0, 50).map(function (d) {
+        const out = Object.assign({}, d);
+        delete out._title; delete out._desc;
+        return out;
+      })
+    });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 router.get('/uploads', auth, async (req, res) => {
   try {
-    const { uploads, chById } = await loadAll(req, req.userId);
-    let rows = uploads.map((u) => withChannel(u, chById));
-    if (req.query.platform) rows = rows.filter((u) => u.platform === req.query.platform);
-    if (req.query.channel) rows = rows.filter((u) => String(u.channel_id) === String(req.query.channel));
-    if (req.query.status) rows = rows.filter((u) => u.status === req.query.status);
-    if (req.query.q) {
-      const q = String(req.query.q).toLowerCase();
-      rows = rows.filter((u) => (u.title || '').toLowerCase().includes(q) || (u.description || '').toLowerCase().includes(q));
+    const filters = {
+      platform: req.query.platform || '', status: req.query.status || '', channel: req.query.channel || ''
+    };
+    const q = String(req.query.q || '').trim();
+
+    // a query goes through the search index (instant, ranks by relevance)
+    if (q) {
+      const docs = await loadSearchDocs(req, req.userId);
+      const hits = runSearch(docs, q, filters).slice(0, 200).map(function (d) {
+        const out = Object.assign({}, d);
+        delete out._title; delete out._desc;
+        return out;
+      });
+      return res.json({ uploads: hits, total: hits.length, q: q });
     }
+
+    // no query: the full list, paged out of the Data Store (300-row ZCQL cap)
+    const chRows = await ds.select(req, 'SELECT * FROM channels WHERE user_id = ' + req.userId + ' LIMIT 200');
+    const channels = chRows.map(mapChannel);
+    const chById = new Map(channels.map((c) => [String(c.id), c]));
+    let rows = [];
+    for (let off = 0; off < 5000; off += 300) {
+      const page = await ds.select(req,
+        'SELECT * FROM uploads WHERE user_id = ' + req.userId + ' LIMIT 300 OFFSET ' + off);
+      for (const r of page) rows.push(withChannel(mapUpload(r), chById));
+      if (page.length < 300) break;
+    }
+    if (filters.platform) rows = rows.filter((u) => u.platform === filters.platform);
+    if (filters.channel) rows = rows.filter((u) => String(u.channel_id) === String(filters.channel));
+    if (filters.status) rows = rows.filter((u) => u.status === filters.status);
     rows.sort((a, b) => (b.publish_at || b.created_at || 0) - (a.publish_at || a.created_at || 0));
-    res.json({ uploads: rows.slice(0, 200) });
+    res.json({ uploads: rows.slice(0, 200), total: rows.length });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
