@@ -485,8 +485,11 @@ router.post('/refresh', auth, async (req, res) => {
 
     await ds.table(req, 'users').updateRow({ ROWID: uid, last_sync_at: ds.fmtDT(new Date()) });
     const chRows = await ds.select(req, 'SELECT * FROM channels WHERE user_id = ' + uid + ' LIMIT 20');
-    const results = await Promise.all(chRows.map((r) => syncChannel(req, r)));
-    res.json({ ok: true, refreshedAt: new Date().toISOString(), results });
+    // background — several channels × a full sync outlives the gateway request timeout
+    chRows.forEach(function (r) {
+      syncChannel(req, r).catch(function (e) { console.error('[refresh] channel ' + r.ROWID + ' failed: ' + e.message); });
+    });
+    res.json({ ok: true, started: true, refreshedAt: new Date().toISOString() });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
