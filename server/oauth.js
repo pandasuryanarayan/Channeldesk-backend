@@ -211,7 +211,7 @@ router.get('/auth/connect/facebook', requireUser, (req, res) => {
     client_id: process.env.META_APP_ID || '',
     redirect_uri: base() + '/auth/connect/facebook/callback',
     response_type: 'code',
-    scope: 'pages_show_list,pages_read_engagement,read_insights,business_management',
+    scope: 'pages_show_list,pages_read_engagement,read_insights,business_management,pages_read_user_content',
     state: state
   });
   res.redirect('https://www.facebook.com/v21.0/dialog/oauth?' + p.toString());

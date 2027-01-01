@@ -30,9 +30,18 @@ async function syncFacebook(req, channel) {
     followers: Number(page.followers_count || page.fan_count || 0)
   });
 
-  const posts = await jget(
-    `${G}/${pageId}/posts?fields=id,message,created_time,permalink_url,shares,` +
-    `likes.summary(true).limit(0),comments.summary(true).limit(0)&limit=50&access_token=${token}`);
+  // Engagement counts (likes / comments) need pages_read_user_content; if the token
+  // lacks it Facebook rejects the whole call, so fall back to the plain fields.
+  let posts;
+  try {
+    posts = await jget(
+      `${G}/${pageId}/posts?fields=id,message,created_time,permalink_url,shares,` +
+      `likes.summary(true).limit(0),comments.summary(true).limit(0)&limit=50&access_token=${token}`);
+  } catch (e) {
+    console.warn('[facebook] engagement fields unavailable for channel ' + channel.id + ': ' + e.message.slice(0, 120));
+    posts = await jget(
+      `${G}/${pageId}/posts?fields=id,message,created_time,permalink_url,shares&limit=50&access_token=${token}`);
+  }
 
   for (const p of (posts.data || [])) {
     const likes = p.likes && p.likes.summary ? p.likes.summary.total_count : 0;
