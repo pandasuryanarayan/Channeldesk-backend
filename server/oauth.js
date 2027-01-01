@@ -306,15 +306,35 @@ router.get('/auth/connect/instagram/callback', requireUser, async (req, res) => 
     if (!t.ok) return fail(res, 'Instagram token exchange failed: ' + ((t.json.error && t.json.error.message) || t.status));
 
     const token = t.json.access_token;
+    const IG = 'instagram_business_account{id,username,name,profile_picture_url,followers_count,media_count,biography,website}';
+    const pageMap = new Map();
+
     // the Instagram professional account is linked to a Facebook Page
     const accs = await getJson(
-      'https://graph.facebook.com/v21.0/me/accounts?limit=100&fields=id,name,' +
-      'instagram_business_account{id,username,name,profile_picture_url,followers_count,media_count,biography,website}' +
+      'https://graph.facebook.com/v21.0/me/accounts?limit=100&fields=id,name,' + IG +
       '&access_token=' + encodeURIComponent(token));
     if (!accs.ok) return fail(res, 'Instagram account lookup failed: ' + (accs.json.error && accs.json.error.message));
+    for (const page of (accs.json.data || [])) pageMap.set(page.id, page);
+    console.log('[ig] accounts pages=' + ((accs.json.data || []).length) + ' withIg=' + ((accs.json.data || []).filter(function (p) { return p.instagram_business_account && p.instagram_business_account.id; }).length));
+
+    // Pages owned by a Business portfolio are often missing from /me/accounts
+    try {
+      const biz = await getJson(
+        'https://graph.facebook.com/v21.0/me/businesses?limit=50&fields=id,name,' +
+        'owned_pages{id,name,' + IG + '},client_pages{id,name,' + IG + '}' +
+        '&access_token=' + encodeURIComponent(token));
+      console.log('[ig] businesses ok=' + biz.ok + ' n=' + ((biz.json.data || []).length) + ' err=' + JSON.stringify((biz.json.error && biz.json.error.message) || null));
+      if (biz.ok) {
+        for (const b of (biz.json.data || [])) {
+          for (const key of ['owned_pages', 'client_pages']) {
+            for (const page of (((b[key] && b[key].data) || []))) pageMap.set(page.id, page);
+          }
+        }
+      }
+    } catch (e) { /* business_management not granted */ }
 
     let count = 0;
-    for (const page of (accs.json.data || [])) {
+    for (const page of pageMap.values()) {
       const ig = page.instagram_business_account;
       if (!ig || !ig.id) continue;
       await upsertChannel(req, req.userId, {
