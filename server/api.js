@@ -199,11 +199,16 @@ function searchScore(doc, terms) {
 function runSearch(docs, q, filters) {
   const terms = String(q || '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6);
   if (!terms.length) return [];
+  const from = filters.from ? String(filters.from).slice(0, 10) : '';
+  const to = filters.to ? String(filters.to).slice(0, 10) : '';
   const hits = [];
   for (const d of docs) {
     if (filters.platform && d.platform !== filters.platform) continue;
     if (filters.status && d.status !== filters.status) continue;
     if (filters.channel && d.channel_id !== String(filters.channel)) continue;
+    const day = String(d.publish_at || '').slice(0, 10);
+    if (from && (!day || day < from)) continue;
+    if (to && (!day || day > to)) continue;
     const s = searchScore(d, terms);
     if (s > 0) hits.push({ d: d, s: s });
   }
@@ -216,7 +221,8 @@ router.get('/search', auth, async (req, res) => {
     const q = String(req.query.q || '').trim();
     const docs = await loadSearchDocs(req, req.userId);
     const all = runSearch(docs, q, {
-      platform: req.query.platform || '', status: req.query.status || '', channel: req.query.channel || ''
+      platform: req.query.platform || '', status: req.query.status || '', channel: req.query.channel || '',
+      from: req.query.from || '', to: req.query.to || ''
     });
     res.json({
       q: q, total: all.length,
@@ -232,7 +238,8 @@ router.get('/search', auth, async (req, res) => {
 router.get('/uploads', auth, async (req, res) => {
   try {
     const filters = {
-      platform: req.query.platform || '', status: req.query.status || '', channel: req.query.channel || ''
+      platform: req.query.platform || '', status: req.query.status || '', channel: req.query.channel || '',
+      from: req.query.from || '', to: req.query.to || ''
     };
     const q = String(req.query.q || '').trim();
 
@@ -261,6 +268,8 @@ router.get('/uploads', auth, async (req, res) => {
     if (filters.platform) rows = rows.filter((u) => u.platform === filters.platform);
     if (filters.channel) rows = rows.filter((u) => String(u.channel_id) === String(filters.channel));
     if (filters.status) rows = rows.filter((u) => u.status === filters.status);
+    if (filters.from) rows = rows.filter((u) => u.publish_at && String(u.publish_at).slice(0, 10) >= String(filters.from).slice(0, 10));
+    if (filters.to) rows = rows.filter((u) => u.publish_at && String(u.publish_at).slice(0, 10) <= String(filters.to).slice(0, 10));
     rows.sort((a, b) => (b.publish_at || b.created_at || 0) - (a.publish_at || a.created_at || 0));
     res.json({ uploads: rows.slice(0, 200), total: rows.length });
   } catch (e) { res.status(500).json({ error: e.message }); }
