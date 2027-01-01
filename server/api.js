@@ -3,6 +3,7 @@ const express = require('express');
 const ds = require('./ds');
 const { readSession } = require('./lib/session');
 const { syncChannel, syncUser } = require('./sync');
+const jobs = require('./jobs');
 
 const router = express.Router();
 
@@ -373,12 +374,25 @@ router.delete('/channels/:id', auth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Queue a sync for one channel. The worker in jobs.js runs it in the background; the
+// client polls /api/jobs/:id — a full sync outlives the gateway's request timeout (408).
 router.post('/channels/:id/sync', auth, async (req, res) => {
   try {
     const id = String(req.params.id);
     const rows = await ds.select(req, 'SELECT * FROM channels WHERE ROWID = ' + id + ' AND user_id = ' + req.userId);
     if (!rows.length) return res.status(404).json({ error: 'Channel not found' });
-    res.json(await syncChannel(req, rows[0]));
+    jobs.setContext(req);
+    const job = await jobs.enqueue(req.userId, id);
+    res.json({ ok: true, jobId: job.id, status: job.status });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+router.get('/jobs/:id', auth, async (req, res) => {
+  try {
+    jobs.setContext(req);
+    const job = await jobs.getJob(String(req.userId), String(req.params.id));
+    if (!job) return res.status(404).json({ error: 'Job not found' });
+    res.json(job);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -485,11 +499,10 @@ router.post('/refresh', auth, async (req, res) => {
 
     await ds.table(req, 'users').updateRow({ ROWID: uid, last_sync_at: ds.fmtDT(new Date()) });
     const chRows = await ds.select(req, 'SELECT * FROM channels WHERE user_id = ' + uid + ' LIMIT 20');
-    // background — several channels × a full sync outlives the gateway request timeout
-    chRows.forEach(function (r) {
-      syncChannel(req, r).catch(function (e) { console.error('[refresh] channel ' + r.ROWID + ' failed: ' + e.message); });
-    });
-    res.json({ ok: true, started: true, refreshedAt: new Date().toISOString() });
+    jobs.setContext(req);
+    const queued = [];
+    for (const r of chRows) queued.push(await jobs.enqueue(uid, String(r.ROWID)));
+    res.json({ ok: true, jobs: queued.map(function (j) { return j.id; }), refreshedAt: new Date().toISOString() });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 

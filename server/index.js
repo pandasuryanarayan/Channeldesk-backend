@@ -6,6 +6,7 @@ const express = require('express');
 const api = require('./api');
 const oauth = require('./oauth');
 const ds = require('./ds');
+const jobs = require('./jobs');
 
 const app = express();
 app.disable('x-powered-by');
@@ -15,6 +16,9 @@ app.use(express.json({ limit: '1mb' }));
 // CORS is handled by the Catalyst gateway: the Slate origin is in the project's
 // Authorized Domains (CORS on), so the app must not add its own CORS headers
 // (duplicate Access-Control-Allow-Origin is rejected by browsers).
+
+// the background job worker needs a request to initialise the Catalyst SDK
+app.use(function (req, res, next) { jobs.setContext(req); next(); });
 
 app.use(oauth);
 app.use('/api', api);
@@ -62,6 +66,8 @@ app.use(function (err, req, res, next) {
 
 // AppSail hands the port in X_ZOHO_CATALYST_LISTEN_PORT; local dev uses PORT.
 const PORT = Number(process.env.PORT || process.env.X_ZOHO_CATALYST_LISTEN_PORT) || 3000;
+jobs.start();
+
 app.listen(PORT, function () {
   console.log('ChannelDesk listening on http://localhost:' + PORT);
 });

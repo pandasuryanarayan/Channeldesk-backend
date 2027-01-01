@@ -2,7 +2,7 @@
 const express = require('express');
 const crypto = require('crypto');
 const ds = require('./ds');
-const { syncChannel } = require('./sync');
+const jobs = require('./jobs');
 const { encrypt } = require('./lib/crypto');
 const { setSession, clearSession, readSession, setState, readState } = require('./lib/session');
 
@@ -13,12 +13,12 @@ const router = express.Router();
 function kickSync(req, platform, platformId) {
   const where = "user_id = " + req.userId + " AND platform = '" + ds.esc(platform) + "'" +
     (platformId ? " AND platform_id = '" + ds.esc(platformId) + "'" : '');
-  ds.select(req, 'SELECT * FROM channels WHERE ' + where + ' LIMIT 20')
+  jobs.setContext(req);
+  ds.select(req, 'SELECT ROWID, user_id FROM channels WHERE ' + where + ' LIMIT 20')
     .then(function (rows) {
       rows.forEach(function (row) {
-        syncChannel(req, row).then(function (r) {
-          if (!r.ok) console.error('[connect] sync failed: ' + r.error);
-        }).catch(function (e) { console.error('[connect] sync failed: ' + e.message); });
+        jobs.enqueue(row.user_id, String(row.ROWID))
+          .catch(function (e) { console.error('[connect] enqueue failed: ' + e.message); });
       });
     })
     .catch(function (e) { console.error('[connect] sync lookup failed: ' + e.message); });
