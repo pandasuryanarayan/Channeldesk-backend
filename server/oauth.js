@@ -235,6 +235,7 @@ router.get('/auth/connect/facebook/callback', requireUser, async (req, res) => {
       'https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token,followers_count,link&limit=100&access_token=' +
       encodeURIComponent(fbToken));
     if (!pages.ok) return fail(res, 'Facebook pages lookup failed: ' + (pages.json.error && pages.json.error.message));
+    console.log('[fb] accounts n=' + ((pages.json.data || []).length) + ' ' + JSON.stringify((pages.json.data || []).map(function (p) { return { id: p.id, name: p.name, tok: !!p.access_token }; })));
     for (const p of (pages.json.data || [])) if (p.access_token) pageMap.set(p.id, p);
 
     // Pages that belong to a Business portfolio are often missing from /me/accounts
@@ -243,6 +244,7 @@ router.get('/auth/connect/facebook/callback', requireUser, async (req, res) => {
         'https://graph.facebook.com/v21.0/me/businesses?limit=50&fields=id,name,' +
         'owned_pages{id,name,access_token,followers_count,link},client_pages{id,name,access_token,followers_count,link}' +
         '&access_token=' + encodeURIComponent(fbToken));
+      console.log('[fb] businesses ok=' + biz.ok + ' n=' + ((biz.json.data || []).length) + ' err=' + JSON.stringify(biz.json.error || null));
       if (biz.ok) {
         for (const b of (biz.json.data || [])) {
           for (const key of ['owned_pages', 'client_pages']) {
