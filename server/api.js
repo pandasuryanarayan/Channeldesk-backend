@@ -71,7 +71,8 @@ function mapChannel(r) {
 function mapUpload(r) {
   return {
     id: r.ROWID, channel_id: r.channel_id, title: r.title, description: r.description, format: r.format,
-    status: r.status, publish_at: ds.parseDT(r.publish_at), video_url: r.video_url, thumbnail_url: r.thumbnail_url,
+    status: r.status, publish_at: ds.parseDT(r.publish_at), video_url: r.video_url,
+    thumbnail_url: r.thumb_url || r.thumbnail_url,
     views: num(r.views), likes: num(r.likes), comments: num(r.comments), saves: num(r.saves), shares: num(r.shares),
     watch_time_seconds: num(r.watch_time_seconds), revenue_cents: num(r.revenue_cents), source: r.source,
     avg_view_duration_seconds: num(r.avg_view_duration_seconds), avg_view_percentage: num(r.avg_view_percentage),

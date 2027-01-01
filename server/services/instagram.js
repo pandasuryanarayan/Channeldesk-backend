@@ -65,7 +65,9 @@ async function syncInstagram(req, channel) {
       title, description: m.caption || null, format: isReel ? 'reel' : 'post', status: 'published',
       publish_at: ds.fmtDT(m.timestamp ? new Date(m.timestamp) : null),
       video_url: m.permalink || null, external_id: m.id,
-      thumbnail_url: m.thumbnail_url || (m.media_type === 'IMAGE' ? m.media_url : null) || null,
+      // Instagram CDN links are longer than the 255-char varchar column — keep the full
+      // URL in the text column thumb_url.
+      thumb_url: m.thumbnail_url || (m.media_type === 'IMAGE' ? m.media_url : null) || null,
       views: Number(ins.views || ins.impressions || 0),
       likes: Number(m.like_count || 0), comments: Number(m.comments_count || 0),
       saves: Number(ins.saved || 0), shares: Number(ins.shares || 0),
@@ -73,14 +75,19 @@ async function syncInstagram(req, channel) {
     });
   }
 
-  // Account insights for yesterday
+  // Account insights: Instagram only returns 30-day totals (metric_type=total_value),
+  // so keep one snapshot row per channel and replace it on every sync.
   try {
+    const since = Math.floor(Date.now() / 1000) - 30 * 86400;
+    const until = Math.floor(Date.now() / 1000);
     const acc = insightMap(await jget(
-      `${G}/${igId}/insights?metric=reach,profile_views,accounts_engaged&period=day&metric_type=total_value` +
-      `&access_token=${token}`));
-    const day = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+      `${G}/${igId}/insights?metric=views,reach,profile_views,accounts_engaged&period=day&metric_type=total_value` +
+      `&since=${since}&until=${until}&access_token=${token}`));
+    const old = await ds.select(req, 'SELECT ROWID FROM metrics_daily WHERE channel_id = ' + channel.id + ' LIMIT 300');
+    for (const r0 of old) await ds.table(req, 'metrics_daily').deleteRow(String(r0.ROWID));
+    const day = new Date().toISOString().slice(0, 10);
     await upsertDaily(req, channel.id, day, {
-      reach: Number(acc.reach || 0), profile_views: Number(acc.profile_views || 0),
+      views: Number(acc.views || 0), reach: Number(acc.reach || 0), profile_views: Number(acc.profile_views || 0),
       engagements: Number(acc.accounts_engaged || 0), followers: Number(me.followers_count || 0)
     });
   } catch (e) {
