@@ -278,54 +278,61 @@ router.get('/auth/connect/facebook/callback', requireUser, async (req, res) => {
 });
 
 // ================================================================== connect: Instagram
+// Unified login (Facebook Login for Business with an Instagram configuration):
+// the dialog takes config_id instead of scope.
 router.get('/auth/connect/instagram', requireUser, (req, res) => {
   const state = newState();
   setState(res, state);
   const p = new URLSearchParams({
-    client_id: process.env.INSTAGRAM_APP_ID || '',
+    client_id: process.env.META_APP_ID || '',
+    config_id: process.env.INSTAGRAM_CONFIG_ID || '',
     redirect_uri: base() + '/auth/connect/instagram/callback',
     response_type: 'code',
-    scope: 'instagram_business_basic,instagram_business_manage_insights',
+    override_default_response_type: 'true',
     state: state
   });
-  res.redirect('https://www.instagram.com/oauth/authorize?' + p.toString());
+  res.redirect('https://www.facebook.com/v21.0/dialog/oauth?' + p.toString());
 });
 
 router.get('/auth/connect/instagram/callback', requireUser, async (req, res) => {
   try {
     if (!stateOk(req)) return fail(res, 'state mismatch');
-    const t = await postForm('https://api.instagram.com/oauth/access_token', {
-      client_id: process.env.INSTAGRAM_APP_ID,
-      client_secret: process.env.INSTAGRAM_APP_SECRET,
-      grant_type: 'authorization_code',
+    const t = await getJson('https://graph.facebook.com/v21.0/oauth/access_token?' + new URLSearchParams({
+      client_id: process.env.META_APP_ID || '',
+      client_secret: process.env.META_APP_SECRET || '',
       redirect_uri: base() + '/auth/connect/instagram/callback',
       code: req.query.code
-    });
-    if (!t.ok) return fail(res, 'Instagram token exchange failed: ' + (t.json.error_message || t.json.error || t.status));
-
-    const shortToken = t.json.access_token;
-    const long = await getJson('https://graph.instagram.com/access_token?' + new URLSearchParams({
-      grant_type: 'ig_exchange_token',
-      client_secret: process.env.INSTAGRAM_APP_SECRET || '',
-      access_token: shortToken
     }));
-    const token = long.ok ? long.json.access_token : shortToken;
+    if (!t.ok) return fail(res, 'Instagram token exchange failed: ' + ((t.json.error && t.json.error.message) || t.status));
 
-    const me = await getJson(
-      'https://graph.instagram.com/me?fields=id,username,name,profile_picture_url,followers_count&access_token=' +
-      encodeURIComponent(token));
-    if (!me.ok) return fail(res, 'Instagram profile lookup failed: ' + (me.json.error && me.json.error.message));
+    const token = t.json.access_token;
+    // the Instagram professional account is linked to a Facebook Page
+    const accs = await getJson(
+      'https://graph.facebook.com/v21.0/me/accounts?limit=100&fields=id,name,' +
+      'instagram_business_account{id,username,name,profile_picture_url,followers_count,media_count,biography,website}' +
+      '&access_token=' + encodeURIComponent(token));
+    if (!accs.ok) return fail(res, 'Instagram account lookup failed: ' + (accs.json.error && accs.json.error.message));
 
-    await upsertChannel(req, req.userId, {
-      platform: 'instagram', platform_id: me.json.id, name: me.json.name || me.json.username,
-      handle: '@' + me.json.username, avatar: me.json.profile_picture_url || null,
-      followers: Number(me.json.followers_count || 0), access_token: encrypt(token)
-    });
+    let count = 0;
+    for (const page of (accs.json.data || [])) {
+      const ig = page.instagram_business_account;
+      if (!ig || !ig.id) continue;
+      await upsertChannel(req, req.userId, {
+        platform: 'instagram', platform_id: ig.id,
+        name: ig.name || ig.username, handle: '@' + ig.username,
+        avatar: ig.profile_picture_url || null, followers: Number(ig.followers_count || 0),
+        description: ig.biography || null, website: ig.website || null,
+        access_token: encrypt(token)
+      });
+      count++;
+    }
+    if (!count) return fail(res, 'No Instagram professional account linked to a Facebook Page on that account');
     kickSync(req, 'instagram');
     res.redirect(front() + '/connect.html?connected=instagram');
   } catch (e) {
     fail(res, e.message);
   }
 });
+
 
 module.exports = router;

@@ -3,7 +3,9 @@ const ds = require('../ds');
 const { updateChannel, upsertUpload, upsertDaily } = require('../store');
 const { decrypt } = require('../lib/crypto');
 
-const G = 'https://graph.instagram.com';
+// Unified login (Facebook Login for Business + Instagram configuration) exposes the
+// Instagram professional account through the Facebook Graph API.
+const G = 'https://graph.facebook.com/v21.0';
 
 async function jget(url) {
   const res = await fetch(url);
@@ -31,25 +33,31 @@ function insightMap(payload) {
 async function syncInstagram(req, channel) {
   const token = decrypt(channel.access_token);
   if (!token) throw new Error('Instagram channel ' + channel.id + ' has no access token');
+  const igId = channel.platform_id;
 
-  const me = await jget(`${G}/me?fields=id,username,name,profile_picture_url,followers_count,media_count&access_token=${token}`);
-  const igId = me.id || me.user_id;
+  const me = await jget(
+    `${G}/${igId}?fields=username,name,profile_picture_url,followers_count,media_count,biography,website` +
+    `&access_token=${token}`);
 
   await updateChannel(req, channel.id, {
     name: me.name || me.username, handle: '@' + me.username,
-    followers: Number(me.followers_count || 0), avatar: me.profile_picture_url || null
+    followers: Number(me.followers_count || 0), avatar: me.profile_picture_url || null,
+    description: me.biography || null, website: me.website || null,
+    video_count: Number(me.media_count || 0)
   });
 
   const media = await jget(
-    `${G}/${igId}/media?fields=id,caption,media_type,media_product_type,permalink,timestamp,like_count,comments_count` +
-    `&limit=50&access_token=${token}`);
+    `${G}/${igId}/media?fields=id,caption,media_type,media_product_type,permalink,timestamp,` +
+    `like_count,comments_count,thumbnail_url,media_url&limit=50&access_token=${token}`);
 
   for (const m of (media.data || [])) {
     let ins = {};
     try {
       ins = insightMap(await jget(`${G}/${m.id}/insights?metric=views,reach,saved,shares&access_token=${token}`));
     } catch (e) {
-      // Some media types do not return every metric — the upload is still logged.
+      try {
+        ins = insightMap(await jget(`${G}/${m.id}/insights?metric=impressions,reach,saved,shares&access_token=${token}`));
+      } catch (e2) { /* this media type has no insights */ }
     }
     const isReel = (m.media_product_type || '').toUpperCase() === 'REELS';
     const title = (m.caption || '').split('\n')[0].slice(0, 120) || 'Instagram ' + (isReel ? 'reel' : 'post');
@@ -57,15 +65,19 @@ async function syncInstagram(req, channel) {
       title, description: m.caption || null, format: isReel ? 'reel' : 'post', status: 'published',
       publish_at: ds.fmtDT(m.timestamp ? new Date(m.timestamp) : null),
       video_url: m.permalink || null, external_id: m.id,
-      views: Number(ins.views || 0), likes: Number(m.like_count || 0), comments: Number(m.comments_count || 0),
-      saves: Number(ins.saved || 0), shares: Number(ins.shares || 0), source: 'api'
+      thumbnail_url: m.thumbnail_url || (m.media_type === 'IMAGE' ? m.media_url : null) || null,
+      views: Number(ins.views || ins.impressions || 0),
+      likes: Number(m.like_count || 0), comments: Number(m.comments_count || 0),
+      saves: Number(ins.saved || 0), shares: Number(ins.shares || 0),
+      source: 'api'
     });
   }
 
   // Account insights for yesterday
   try {
     const acc = insightMap(await jget(
-      `${G}/${igId}/insights?metric=reach,profile_views,accounts_engaged&period=day&metric_type=total_value&access_token=${token}`));
+      `${G}/${igId}/insights?metric=reach,profile_views,accounts_engaged&period=day&metric_type=total_value` +
+      `&access_token=${token}`));
     const day = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
     await upsertDaily(req, channel.id, day, {
       reach: Number(acc.reach || 0), profile_views: Number(acc.profile_views || 0),
