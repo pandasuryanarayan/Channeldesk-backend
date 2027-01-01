@@ -2,13 +2,14 @@
 const ds = require('../ds');
 const { updateChannel, upsertUpload, upsertDaily } = require('../store');
 const { decrypt } = require('../lib/crypto');
+const { pool } = require('../lib/pool');
 
 // Unified login (Facebook Login for Business + Instagram configuration) exposes the
 // Instagram professional account through the Facebook Graph API.
 const G = 'https://graph.facebook.com/v21.0';
 
 async function jget(url) {
-  const res = await fetch(url);
+  const res = await fetch(url, { signal: AbortSignal.timeout(25000) });
   const text = await res.text();
   let json;
   try { json = JSON.parse(text); } catch (e) { json = { raw: text }; }
@@ -66,32 +67,37 @@ async function syncInstagram(req, channel) {
     `${G}/${igId}/media?fields=id,caption,media_type,media_product_type,permalink,timestamp,` +
     `like_count,comments_count,thumbnail_url,media_url&limit=50&access_token=${token}`);
 
-  let idx = 0;
-  for (const m of (media.data || [])) {
-    const isReel = (m.media_product_type || '').toUpperCase() === 'REELS';
+  const list = media.data || [];
 
-    let ins = {};
+  // 1) per-post insights — fetched in parallel (bounded), one failure never stops the rest
+  const insights = await pool(list, 5, async function (m) {
+    const isReel = (m.media_product_type || '').toUpperCase() === 'REELS';
+    let out = {};
     try {
-      ins = insightMap(await jget(
+      out = insightMap(await jget(
         `${G}/${m.id}/insights?metric=views,reach,saved,shares,total_interactions,likes,comments&access_token=${token}`));
     } catch (e) {
       try {
-        ins = insightMap(await jget(`${G}/${m.id}/insights?metric=views,reach,saved,shares&access_token=${token}`));
+        out = insightMap(await jget(`${G}/${m.id}/insights?metric=views,reach,saved,shares&access_token=${token}`));
       } catch (e2) { /* this media type has no insights */ }
     }
-
-    // reels-only metrics: average watch time (ms), total view time (ms), skip rate
     if (isReel) {
       try {
         const r = insightMap(await jget(
           `${G}/${m.id}/insights?metric=ig_reels_avg_watch_time,ig_reels_video_view_total_time,reels_skip_rate` +
           `&access_token=${token}`));
-        ins.avg_watch_ms = r.ig_reels_avg_watch_time || 0;
-        ins.total_time_ms = r.ig_reels_video_view_total_time || 0;
-        ins.skip_rate = r.reels_skip_rate || 0;
+        out.avg_watch_ms = r.ig_reels_avg_watch_time || 0;
+        out.total_time_ms = r.ig_reels_video_view_total_time || 0;
+        out.skip_rate = r.reels_skip_rate || 0;
       } catch (e) { /* no reel metrics for this media */ }
     }
+    return out;
+  });
 
+  // 2) write the uploads in parallel
+  await pool(list, 5, async function (m, i) {
+    const ins = insights[i] || {};
+    const isReel = (m.media_product_type || '').toUpperCase() === 'REELS';
     const title = (m.caption || '').split('\n')[0].slice(0, 120) || 'Instagram ' + (isReel ? 'reel' : 'post');
     await upsertUpload(req, channel, {
       title, description: m.caption || null, format: isReel ? 'reel' : 'post', status: 'published',
@@ -110,34 +116,34 @@ async function syncInstagram(req, channel) {
       skip_rate: Number(ins.skip_rate || 0),
       source: 'api'
     });
+  });
 
-    // comment text on the newest 10 posts
-    if (idx++ < 10) {
-      try {
-        const cm = await jget(`${G}/${m.id}/comments?fields=text,timestamp,username,like_count&limit=25&access_token=${token}`);
-        const list = cm.data || [];
-        if (list.length) {
-          const up = await ds.select(req,
-            "SELECT ROWID FROM uploads WHERE channel_id = " + channel.id +
-            " AND external_id = '" + ds.esc(m.id) + "' LIMIT 1");
-          if (up.length) {
-            const upId = String(up[0].ROWID);
-            const old = await ds.select(req, 'SELECT ROWID FROM comments WHERE upload_id = ' + upId + ' LIMIT 300');
-            for (const r0 of old) await ds.table(req, 'comments').deleteRow(String(r0.ROWID));
-            for (const c of list) {
-              await ds.table(req, 'comments').insertRow({
-                upload_id: upId, channel_id: String(channel.id), comment_id: c.id,
-                author: String(c.username || 'Instagram user').slice(0, 120),
-                text: String(c.text || '').slice(0, 250),
-                likes: Number(c.like_count || 0), is_reply: 'false',
-                published_at: ds.fmtDT(c.timestamp ? new Date(c.timestamp) : null)
-              });
-            }
-          }
-        }
-      } catch (e) { /* comments not readable for this media */ }
-    }
-  }
+  // 3) comment text on the newest 10 posts
+  await pool(list.slice(0, 10), 4, async function (m) {
+    try {
+      const cm = await jget(`${G}/${m.id}/comments?fields=text,timestamp,username,like_count&limit=25&access_token=${token}`);
+      const comments = cm.data || [];
+      if (!comments.length) return;
+      const up = await ds.select(req,
+        "SELECT ROWID FROM uploads WHERE channel_id = " + channel.id +
+        " AND external_id = '" + ds.esc(m.id) + "' LIMIT 1");
+      if (!up.length) return;
+      const upId = String(up[0].ROWID);
+      const old = await ds.select(req, 'SELECT ROWID FROM comments WHERE upload_id = ' + upId + ' LIMIT 300');
+      if (old.length) await ds.table(req, 'comments').deleteRows(old.map(function (r) { return String(r.ROWID); }));
+      if (comments.length) {
+        await ds.table(req, 'comments').insertRows(comments.map(function (c) {
+          return {
+            upload_id: upId, channel_id: String(channel.id), comment_id: c.id,
+            author: String(c.username || 'Instagram user').slice(0, 120),
+            text: String(c.text || '').slice(0, 250),
+            likes: Number(c.like_count || 0), is_reply: 'false',
+            published_at: ds.fmtDT(c.timestamp ? new Date(c.timestamp) : null)
+          };
+        }));
+      }
+    } catch (e) { /* comments not readable for this media */ }
+  });
 
   // ---- account insights: Instagram returns 30-day totals (metric_type=total_value),
   // so keep one snapshot row per channel and replace it on every sync.

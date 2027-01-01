@@ -2,19 +2,37 @@
 // Small helpers over the Data Store tables — the "upsert" Postgres gave us.
 const ds = require('./ds');
 
-async function upsertUpload(req, channel, f) {
+// One SELECT per channel instead of one per upload: external_id -> ROWID.
+const uploadIndex = new Map();
+
+async function loadUploadIndex(req, channel) {
+  const key = String(channel.id);
+  if (uploadIndex.has(key)) return uploadIndex.get(key);
   const rows = await ds.select(req,
-    "SELECT ROWID FROM uploads WHERE channel_id = " + channel.id +
-    " AND external_id = '" + ds.esc(f.external_id) + "' LIMIT 1");
+    'SELECT ROWID, external_id FROM uploads WHERE channel_id = ' + channel.id + ' LIMIT 2000');
+  const m = new Map();
+  for (const r of rows) m.set(String(r.external_id), String(r.ROWID));
+  uploadIndex.set(key, m);
+  return m;
+}
+
+function clearUploadIndex(channelId) { uploadIndex.delete(String(channelId)); }
+
+async function upsertUpload(req, channel, f) {
+  const idx = await loadUploadIndex(req, channel);
+  const key = String(f.external_id);
   const row = Object.assign(
     { user_id: String(channel.user_id), channel_id: String(channel.id) },
     f, { updated_at: ds.fmtDT(new Date()) });
-  if (rows.length) {
-    row.ROWID = String(rows[0].ROWID);
+  const existing = idx.get(key);
+  if (existing) {
+    row.ROWID = existing;
     return ds.table(req, 'uploads').updateRow(row);
   }
   row.created_at = ds.fmtDT(new Date());
-  return ds.table(req, 'uploads').insertRow(row);
+  const created = await ds.table(req, 'uploads').insertRow(row);
+  if (created && created.ROWID) idx.set(key, String(created.ROWID));
+  return created;
 }
 
 async function upsertDaily(req, channelId, day, f) {
@@ -33,4 +51,4 @@ function updateChannel(req, channelId, f) {
   return ds.table(req, 'channels').updateRow(Object.assign({ ROWID: String(channelId) }, f));
 }
 
-module.exports = { upsertUpload, upsertDaily, updateChannel };
+module.exports = { upsertUpload, upsertDaily, updateChannel, clearUploadIndex };

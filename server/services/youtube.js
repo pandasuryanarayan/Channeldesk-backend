@@ -2,6 +2,7 @@
 const ds = require('../ds');
 const { updateChannel, upsertUpload, upsertDaily } = require('../store');
 const { googleAccessToken, gfetch } = require('./google');
+const { pool } = require('../lib/pool');
 
 const API = 'https://www.googleapis.com/youtube/v3';
 const ANALYTICS = 'https://youtubeanalytics.googleapis.com/v2/reports';
@@ -98,14 +99,16 @@ async function replaceBreakdown(req, channel, kind, rows) {
   const old = await ds.select(req,
     "SELECT ROWID FROM metrics_breakdown WHERE channel_id = " + channel.id +
     " AND kind = '" + ds.esc(kind) + "' LIMIT 300");
-  for (const r of old) await ds.table(req, 'metrics_breakdown').deleteRow(String(r.ROWID));
-  for (const row of rows) {
-    await ds.table(req, 'metrics_breakdown').insertRow({
-      channel_id: String(channel.id), kind, label: String(row.label == null ? '' : row.label).slice(0, 120),
-      views: Math.round(Number(row.views || 0)),
-      watch_time_seconds: Math.round(Number(row.seconds || 0)),
-      updated_at: ds.fmtDT(new Date())
-    });
+  if (old.length) await ds.table(req, 'metrics_breakdown').deleteRows(old.map(function (r) { return String(r.ROWID); }));
+  if (rows.length) {
+    await ds.table(req, 'metrics_breakdown').insertRows(rows.map(function (row) {
+      return {
+        channel_id: String(channel.id), kind, label: String(row.label == null ? '' : row.label).slice(0, 120),
+        views: Math.round(Number(row.views || 0)),
+        watch_time_seconds: Math.round(Number(row.seconds || 0)),
+        updated_at: ds.fmtDT(new Date())
+      };
+    }));
   }
 }
 
@@ -224,7 +227,8 @@ async function syncYouTubeAnalytics(req, channel, token) {
     ['country', 'country'],
     ['device', 'deviceType']
   ];
-  for (const [kind, dim] of BREAKDOWNS) {
+  await pool(BREAKDOWNS, 4, async function (pair) {
+    const kind = pair[0], dim = pair[1];
     try {
       const r = await gfetch(
         `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}` +
@@ -236,14 +240,14 @@ async function syncYouTubeAnalytics(req, channel, token) {
     } catch (e) {
       console.warn('[youtube] ' + kind + ' breakdown failed for channel ' + channel.id + ': ' + e.message);
     }
-  }
+  });
 }
 
 
 // ---------------------------------------------------------------- extra data
 async function clearWhere(req, table, where) {
   const rows = await ds.select(req, 'SELECT ROWID FROM ' + table + ' WHERE ' + where + ' LIMIT 300');
-  for (const r of rows) await ds.table(req, table).deleteRow(String(r.ROWID));
+  if (rows.length) await ds.table(req, table).deleteRows(rows.map(function (r) { return String(r.ROWID); }));
 }
 
 async function uploadIdOf(req, channel, videoId) {
@@ -287,26 +291,27 @@ async function syncPlaylists(req, channel, token) {
 async function syncVideoDaily(req, channel, token, videoIds) {
   const start = isoDaysAgo(30);
   const end = isoDaysAgo(0);
-  for (const vid of videoIds) {
+  await pool(videoIds, 4, async function (vid) {
     try {
       const upId = await uploadIdOf(req, channel, vid);
-      if (!upId) continue;
+      if (!upId) return;
       await clearWhere(req, 'video_daily', 'upload_id = ' + upId);
       const r = await gfetch(
         `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}` +
         '&metrics=views,estimatedMinutesWatched,likes,comments,shares&dimensions=day' +
         '&filters=video==' + encodeURIComponent(vid), token);
-      for (const row of (r.rows || [])) {
-        await ds.table(req, 'video_daily').insertRow({
+      const daily = (r.rows || []).map(function (row) {
+        return {
           upload_id: upId, channel_id: String(channel.id), day: row[0],
           views: Math.round(Number(row[1] || 0)),
           watch_time_seconds: Math.round(Number(row[2] || 0) * 60),
           likes: Math.round(Number(row[3] || 0)), comments: Math.round(Number(row[4] || 0)),
           shares: Math.round(Number(row[5] || 0))
-        });
-      }
+        };
+      });
+      if (daily.length) await ds.table(req, 'video_daily').insertRows(daily);
     } catch (e) { console.warn('[youtube] video daily failed for ' + vid + ': ' + e.message); }
-  }
+  });
 }
 
 // Extra traffic breakdowns: search terms, external sites, playback location,
@@ -320,33 +325,35 @@ async function syncTrafficDetails(req, channel, token) {
     ['playback_location', 'insightPlaybackLocationType', ''],
     ['device_os', 'operatingSystem', '']
   ];
-  for (const [kind, dim] of SIMPLE) {
+  await pool(SIMPLE, 2, async function (pair) {
+    const kind = pair[0], dim = pair[1];
     try {
       const r = await gfetch(`${base}&dimensions=${dim}&sort=-views&maxResults=25`, token);
       const rows = (r.rows || []).map(function (x) { return { label: x[0], views: x[1], seconds: Number(x[2] || 0) * 60 }; });
       await replaceBreakdown(req, channel, kind, rows);
     } catch (e) { console.warn('[youtube] ' + kind + ' failed for channel ' + channel.id + ': ' + e.message); }
-  }
+  });
 
   const FILTERED = [
     ['search_term', 'insightTrafficSourceDetail', 'insightTrafficSourceType==YT_SEARCH'],
     ['external_site', 'insightTrafficSourceDetail', 'insightTrafficSourceType==EXT_URL']
   ];
-  for (const [kind, dim, filter] of FILTERED) {
+  await pool(FILTERED, 2, async function (t) {
+    const kind = t[0], dim = t[1], filter = t[2];
     try {
       const r = await gfetch(`${base}&dimensions=${dim}&filters=${encodeURIComponent(filter)}&sort=-views&maxResults=25`, token);
       const rows = (r.rows || []).map(function (x) { return { label: x[0], views: x[1], seconds: Number(x[2] || 0) * 60 }; });
       await replaceBreakdown(req, channel, kind, rows);
     } catch (e) { console.warn('[youtube] ' + kind + ' failed for channel ' + channel.id + ': ' + e.message); }
-  }
+  });
 }
 
 // Top comments + a few replies for the given videos (needs youtube.force-ssl).
 async function syncComments(req, channel, token, videoIds) {
-  for (const vid of videoIds) {
+  await pool(videoIds, 3, async function (vid) {
     try {
       const upId = await uploadIdOf(req, channel, vid);
-      if (!upId) continue;
+      if (!upId) return;
       await clearWhere(req, 'comments', 'upload_id = ' + upId);
       const r = await gfetch(`${API}/commentThreads?part=snippet,replies&videoId=${vid}&maxResults=50&order=relevance`, token);
       const rows = [];
@@ -371,21 +378,21 @@ async function syncComments(req, channel, token, videoIds) {
           });
         }
       }
-      for (const row of rows) await ds.table(req, 'comments').insertRow(row);
+      if (rows.length) await ds.table(req, 'comments').insertRows(rows);
     } catch (e) {
       console.warn('[youtube] comments failed for ' + vid + ': ' + e.message);
     }
-  }
+  });
 }
 
 // Audience-retention curve: 100 buckets of elapsedVideoTimeRatio (needs enough views).
 async function syncRetention(req, channel, token, videoIds) {
   const start = isoDaysAgo(30);
   const end = isoDaysAgo(0);
-  for (const vid of videoIds) {
+  await pool(videoIds, 3, async function (vid) {
     try {
       const upId = await uploadIdOf(req, channel, vid);
-      if (!upId) continue;
+      if (!upId) return;
       await clearWhere(req, 'retention', 'upload_id = ' + upId);
       const r = await gfetch(
         `${ANALYTICS}?ids=channel==MINE&startDate=${start}&endDate=${end}` +
@@ -395,11 +402,11 @@ async function syncRetention(req, channel, token, videoIds) {
         return { upload_id: upId, channel_id: String(channel.id), bucket: Number(x[0] || 0),
           watch_ratio: Number(x[1] || 0), relative_perf: Number(x[2] || 0) };
       });
-      for (const row of rows) await ds.table(req, 'retention').insertRow(row);
+      if (rows.length) await ds.table(req, 'retention').insertRows(rows);
     } catch (e) {
       console.warn('[youtube] retention failed for ' + vid + ': ' + e.message);
     }
-  }
+  });
 }
 
 // Traffic sources per video (video x insightTrafficSourceType).
@@ -418,15 +425,17 @@ async function syncVideoTraffic(req, channel, token) {
       '&metrics=views,estimatedMinutesWatched&dimensions=video,insightTrafficSourceType&sort=-views' +
       '&maxResults=50&startIndex=' + startIndex, token);
     const rows = r.rows || [];
+    const batch = [];
     for (const row of rows) {
       const upId = map[row[0]];
       if (!upId) continue;
-      await ds.table(req, 'video_breakdown').insertRow({
+      batch.push({
         upload_id: upId, channel_id: String(channel.id), kind: 'traffic_source',
         label: String(row[1] || '').slice(0, 120),
         views: Math.round(Number(row[2] || 0)), watch_time_seconds: Math.round(Number(row[3] || 0) * 60)
       });
     }
+    if (batch.length) await ds.table(req, 'video_breakdown').insertRows(batch);
     if (rows.length < 50) break;
     startIndex += 50;
   }
@@ -482,7 +491,7 @@ async function syncYouTube(req, channel) {
   for (let i = 0; i < ids.length; i += 50) {
     const batch = ids.slice(i, i + 50);
     const v = await gfetch(`${API}/videos?part=snippet,statistics,contentDetails,status&id=${batch.join(',')}`, token);
-    for (const vid of (v.items || [])) await upsertVideo(req, channel, vid);
+    await pool(v.items || [], 5, async function (vid) { await upsertVideo(req, channel, vid); });
   }
 
   await syncYouTubeAnalytics(req, channel, token);

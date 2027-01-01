@@ -37,6 +37,7 @@ async function googleAccessToken(req, channel) {
 async function gfetch(url, token, options) {
   const opts = Object.assign({}, options || {});
   opts.headers = Object.assign({ Authorization: 'Bearer ' + token }, opts.headers || {});
+  if (!opts.signal) opts.signal = AbortSignal.timeout(25000);
   const res = await fetch(url, opts);
   const text = await res.text();
   let json;

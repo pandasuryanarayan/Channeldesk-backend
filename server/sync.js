@@ -1,5 +1,6 @@
 'use strict';
 const ds = require('./ds');
+const store = require('./store');
 const { syncYouTube } = require('./services/youtube');
 const { syncInstagram } = require('./services/instagram');
 const { syncFacebook } = require('./services/facebook');
@@ -16,6 +17,7 @@ function toChannel(r) {
 
 async function syncChannel(req, rawRow) {
   const channel = toChannel(rawRow);
+  store.clearUploadIndex(channel.id);
   try {
     if (channel.platform === 'youtube') await syncYouTube(req, channel);
     else if (channel.platform === 'instagram') await syncInstagram(req, channel);
@@ -25,6 +27,8 @@ async function syncChannel(req, rawRow) {
   } catch (e) {
     console.error('[sync] channel ' + channel.id + ' (' + channel.platform + ') failed: ' + e.message);
     return { id: channel.id, platform: channel.platform, ok: false, error: e.message };
+  } finally {
+    store.clearUploadIndex(channel.id);
   }
 }
 
