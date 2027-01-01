@@ -375,12 +375,14 @@ router.get('/uploads', auth, async (req, res) => {
     // a query goes through the same search path (Catalyst Search, ranked)
     if (q) {
       const r0 = await searchUploads(req, req.userId, q, filters);
+      const chTotals = {};
+      for (const d of r0.docs) chTotals[String(d.channel_id)] = (chTotals[String(d.channel_id)] || 0) + 1;
       const hits = r0.docs.slice(offset, offset + limit).map(function (d) {
         const out = Object.assign({}, d);
         delete out._title; delete out._desc;
         return out;
       });
-      return res.json({ uploads: hits, total: r0.docs.length, offset: offset, limit: limit, q: q });
+      return res.json({ uploads: hits, total: r0.docs.length, channelTotals: chTotals, offset: offset, limit: limit, q: q });
     }
 
     // no query: the full list, paged out of the Data Store (300-row ZCQL cap)
@@ -400,7 +402,9 @@ router.get('/uploads', auth, async (req, res) => {
     if (filters.from) rows = rows.filter((u) => u.publish_at && String(u.publish_at).slice(0, 10) >= String(filters.from).slice(0, 10));
     if (filters.to) rows = rows.filter((u) => u.publish_at && String(u.publish_at).slice(0, 10) <= String(filters.to).slice(0, 10));
     rows.sort((a, b) => (b.publish_at || b.created_at || 0) - (a.publish_at || a.created_at || 0));
-    res.json({ uploads: rows.slice(offset, offset + limit), total: rows.length, offset: offset, limit: limit });
+    const chTotals = {};
+    for (const u of rows) chTotals[String(u.channel_id)] = (chTotals[String(u.channel_id)] || 0) + 1;
+    res.json({ uploads: rows.slice(offset, offset + limit), total: rows.length, channelTotals: chTotals, offset: offset, limit: limit });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
