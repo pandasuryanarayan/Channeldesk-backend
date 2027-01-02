@@ -334,9 +334,11 @@ router.get('/auth/connect/instagram/callback', requireUser, async (req, res) => 
     } catch (e) { /* business_management not granted */ }
 
     let count = 0;
+    const seen = new Set();
     for (const page of pageMap.values()) {
       const ig = page.instagram_business_account;
       if (!ig || !ig.id) continue;
+      seen.add(String(ig.id));
       await upsertChannel(req, req.userId, {
         platform: 'instagram', platform_id: ig.id,
         name: ig.name || ig.username, handle: '@' + ig.username,
@@ -346,7 +348,38 @@ router.get('/auth/connect/instagram/callback', requireUser, async (req, res) => 
       });
       count++;
     }
-    if (!count) return fail(res, 'No Instagram professional account linked to a Facebook Page on that account');
+
+    // Unified login also lets the client share Instagram accounts that have no
+    // Facebook Page at all — those come back from /me/assigned_instagram_accounts.
+    try {
+      const asg = await getJson(
+        'https://graph.facebook.com/v21.0/me/assigned_instagram_accounts?fields=id,username&limit=100' +
+        '&access_token=' + encodeURIComponent(token));
+      console.log('[ig] assigned ok=' + asg.ok + ' n=' + (((asg.json && asg.json.data) || []).length) +
+        ' err=' + JSON.stringify((asg.json && asg.json.error && asg.json.error.message) || null));
+      for (const a of ((asg.ok && asg.json && asg.json.data) || [])) {
+        if (!a.id || seen.has(String(a.id))) continue;
+        seen.add(String(a.id));
+        let ig = { id: a.id, username: a.username };
+        try {
+          const pr = await getJson('https://graph.facebook.com/v21.0/' + a.id +
+            '?fields=username,name,profile_picture_url,followers_count,media_count,biography,website' +
+            '&access_token=' + encodeURIComponent(token));
+          if (pr.ok && pr.json && pr.json.id) ig = pr.json;
+        } catch (e) { /* keep the id + username from the list */ }
+        await upsertChannel(req, req.userId, {
+          platform: 'instagram', platform_id: String(a.id),
+          name: ig.name || ig.username, handle: ig.username ? '@' + ig.username : null,
+          avatar_url: ig.profile_picture_url || null, followers: Number(ig.followers_count || 0),
+          description: ig.biography || null, website: ig.website || null,
+          video_count: Number(ig.media_count || 0),
+          access_token: encrypt(token)
+        });
+        count++;
+      }
+    } catch (e) { console.warn('[ig] assigned accounts lookup failed: ' + e.message); }
+
+    if (!count) return fail(res, 'No Instagram professional account found on that account — share an Instagram account (or connect a Page that has one) and try again');
     kickSync(req, 'instagram');
     res.redirect(front() + '/connect.html?connected=instagram');
   } catch (e) {
