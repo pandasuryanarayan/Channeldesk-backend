@@ -1,12 +1,16 @@
 'use strict';
 const ds = require('../ds');
 const { updateChannel, upsertUpload, upsertDaily } = require('../store');
-const { decrypt } = require('../lib/crypto');
+const { decrypt, encrypt } = require('../lib/crypto');
 const { pool } = require('../lib/pool');
 
 // Unified login (Facebook Login for Business + Instagram configuration) exposes the
 // Instagram professional account through the Facebook Graph API.
-const G = 'https://graph.facebook.com/v21.0';
+// The Instagram Login flow (no Facebook Page) serves the same IG User API from
+// graph.instagram.com with an Instagram User token; the Facebook Login flow uses
+// graph.facebook.com. syncInstagram picks the base for its channel.
+const FB = 'https://graph.facebook.com/v21.0';
+const IGLOGIN = 'https://graph.instagram.com/v21.0';
 
 async function jget(url) {
   const res = await fetch(url, { signal: AbortSignal.timeout(25000) });
@@ -48,9 +52,26 @@ async function replaceBreakdown(req, channel, kind, rows) {
 }
 
 async function syncInstagram(req, channel, onQuick) {
-  const token = decrypt(channel.access_token);
+  let token = decrypt(channel.access_token);
   if (!token) throw new Error('Instagram channel ' + channel.id + ' has no access token');
   const igId = channel.platform_id;
+  const igLogin = channel.auth_type === 'instagram_login';
+  const G = igLogin ? IGLOGIN : FB;
+
+  // Instagram Login tokens last 60 days and can be refreshed once they are 24h
+  // old — refresh on every sync so the connection never expires.
+  if (igLogin) {
+    try {
+      const r = await jget('https://graph.instagram.com/refresh_access_token?grant_type=ig_refresh_token' +
+        '&access_token=' + encodeURIComponent(token));
+      if (r.access_token && r.access_token !== token) {
+        token = r.access_token;
+        await updateChannel(req, channel.id, { access_token: encrypt(token) });
+      }
+    } catch (e) {
+      console.warn('[instagram] token refresh skipped for channel ' + channel.id + ': ' + e.message.slice(0, 120));
+    }
+  }
 
   const me = await jget(
     `${G}/${igId}?fields=username,name,profile_picture_url,followers_count,media_count,biography,website` +

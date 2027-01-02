@@ -355,4 +355,83 @@ router.get('/auth/connect/instagram/callback', requireUser, async (req, res) => 
 });
 
 
+// ================================================================== connect: Instagram via Instagram Login
+// Second Instagram path: Business Login for Instagram. It works without a Facebook
+// Page (the account only has to be a professional one), uses its own app id/secret
+// (Instagram App ID/Secret from App Dashboard → Instagram → API setup with
+// Instagram login) and its own host (graph.instagram.com).
+const IG_LOGIN_SCOPES = 'instagram_business_basic,instagram_business_manage_insights,instagram_business_manage_comments';
+
+router.get('/auth/connect/instagram-login', requireUser, (req, res) => {
+  const state = newState();
+  setState(res, state);
+  const p = new URLSearchParams({
+    client_id: process.env.INSTAGRAM_APP_ID || '',
+    redirect_uri: base() + '/auth/connect/instagram-login/callback',
+    response_type: 'code',
+    scope: IG_LOGIN_SCOPES,
+    state: state
+  });
+  res.redirect('https://www.instagram.com/oauth/authorize?' + p.toString());
+});
+
+router.get('/auth/connect/instagram-login/callback', requireUser, async (req, res) => {
+  try {
+    if (!stateOk(req)) return fail(res, 'state mismatch');
+    if (req.query.error) {
+      return fail(res, 'Instagram: ' + (req.query.error_description || req.query.error));
+    }
+    const code = String(req.query.code || '').replace(/#_$/, '');
+    if (!code) return fail(res, 'Instagram did not return a code');
+
+    // 1) code -> short-lived Instagram user token
+    const t0 = await postForm('https://api.instagram.com/oauth/access_token', {
+      client_id: process.env.INSTAGRAM_APP_ID || '',
+      client_secret: process.env.INSTAGRAM_APP_SECRET || '',
+      grant_type: 'authorization_code',
+      redirect_uri: base() + '/auth/connect/instagram-login/callback',
+      code: code
+    });
+    const j0 = t0.json || {};
+    const shortToken = j0.access_token || (j0.data && j0.data[0] && j0.data[0].access_token) || null;
+    if (!t0.ok || !shortToken) {
+      return fail(res, 'Instagram token exchange failed: ' + (j0.error_message || (j0.error && j0.error.message) || t0.status));
+    }
+
+    // 2) short-lived -> long-lived (60 days)
+    let token = shortToken;
+    try {
+      const lr = await getJson('https://graph.instagram.com/access_token?' + new URLSearchParams({
+        grant_type: 'ig_exchange_token',
+        client_secret: process.env.INSTAGRAM_APP_SECRET || '',
+        access_token: shortToken
+      }));
+      if (lr.ok && lr.json && lr.json.access_token) token = lr.json.access_token;
+    } catch (e) { console.warn('[ig-login] long-lived token exchange failed: ' + e.message); }
+
+    // 3) profile
+    const meR = await getJson('https://graph.instagram.com/v21.0/me?fields=id,username,name,profile_picture_url,' +
+      'followers_count,follows_count,media_count,biography,website&access_token=' + encodeURIComponent(token));
+    if (!meR.ok || !meR.json || !meR.json.id) {
+      return fail(res, 'Instagram profile lookup failed: ' + ((meR.json && meR.json.error && meR.json.error.message) || meR.status));
+    }
+    const ig = meR.json;
+
+    await upsertChannel(req, req.userId, {
+      platform: 'instagram', platform_id: String(ig.id),
+      name: ig.name || ig.username, handle: '@' + ig.username,
+      avatar_url: ig.profile_picture_url || null,
+      followers: Number(ig.followers_count || 0),
+      description: ig.biography || null, website: ig.website || null,
+      video_count: Number(ig.media_count || 0),
+      access_token: encrypt(token),
+      auth_type: 'instagram_login'
+    });
+    kickSync(req, 'instagram', String(ig.id));
+    res.redirect(front() + '/connect.html?connected=instagram');
+  } catch (e) {
+    fail(res, e.message);
+  }
+});
+
 module.exports = router;

@@ -11,6 +11,7 @@ function toChannel(r) {
     id: r.ROWID, user_id: r.user_id, platform: r.platform, platform_id: r.platform_id,
     name: r.name, handle: r.handle, followers: Number(r.followers || 0),
     access_token: r.access_token, refresh_token: r.refresh_token,
+    auth_type: r.auth_type || null,
     token_expires_at: ds.parseDT(r.token_expires_at)
   };
 }
